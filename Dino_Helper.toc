@@ -1,0 +1,18 @@
+## Interface: 16001, 16000, 120001, 120000, 11508
+## Title: Dino Helper |cff33d17a(Jäger Buff-Tracker)|r
+## Notes: Einfacher, verschiebbarer Buff-Tracker neben dem Charakter für WoW Forever (Falken-Buffs & eigene Buffs).
+## Notes-deDE: Einfacher, verschiebbarer Buff-Tracker neben dem Charakter für WoW Forever (Falken-Buffs & eigene Buffs).
+## Notes-enUS: Simple movable buff tracker next to your character for WoW Forever (Hawk buffs & custom buffs).
+## Author: X4rinia und Dino
+## Version: 1.6.1
+## SavedVariables: DinoHelperDB
+## AddonCompartmentFunc: DinoHelper_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: DinoHelper_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: DinoHelper_OnCompartmentLeave
+## Category: Combat
+## Category-deDE: Kampf
+## X-Website: https://github.com/x4rinia/Dino_Helper
+
+Core.lua
+Tracker.lua
+Options.lua

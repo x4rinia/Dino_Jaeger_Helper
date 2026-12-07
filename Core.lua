@@ -1,0 +1,1525 @@
+local ADDON_NAME, NS = ...
+
+NS.ADDON_NAME = ADDON_NAME
+NS.VERSION = "1.6.1"
+
+NS.DB_VERSION = 3
+NS.MAX_TRACKED_ITEMS = 8
+NS.testMode = false
+
+-- Quellen-Kategorien für zusätzliche Buffs/Debuffs
+NS.SOURCE_LABELS = {
+    any    = "Alle",
+    totem  = "Beschwörung",
+    player = "Spieler",
+    pet    = "Begleiter",
+    target = "Gegner",
+}
+
+-- Jäger-Vorschläge (deutsche Namen, Teilwort-Suche).
+-- src: "totem" = Beschwörung/Totem, "player" = eigener Buff, "pet" = Begleiter, "target" = Stich am Ziel
+NS.HUNTER_PRESETS = {
+    { q = "Falke beschwören",        src = "totem",  dur = 18, icon = 132158 },
+    { q = "Schnellfeuer",            src = "player", dur = 15, icon = 132208 },
+    { q = "Abschreckung",            src = "player", dur = 10, icon = 132369 },
+    { q = "Tier heilen",             src = "pet",    dur = 15, icon = 132179 },
+    { q = "Zorn des Wildtiers",      src = "pet",    dur = 18, icon = 132127 },
+    { q = "Schlangenbiss",           src = "target", dur = 15, icon = 132204 },
+    { q = "Vipernbiss",              src = "target", dur = 8,  icon = 132157 },
+    { q = "Skorpidstich",            src = "target", dur = 20, icon = 132169 },
+    { q = "Stich des Flügeldrachen", src = "target", dur = 12, icon = 135125 },
+}
+
+-- Klassen-Kennung des Spielers (z. B. "HUNTER")
+function NS.GetPlayerClassFile()
+    if not UnitClass then return nil end
+    local ok, _, classFile = pcall(UnitClass, "player")
+    if ok and type(classFile) == "string" and not NS.IsSecret(classFile) then
+        return classFile
+    end
+    return nil
+end
+
+function NS.IsHunter()
+    return NS.GetPlayerClassFile() == "HUNTER"
+end
+
+function NS.GetClassPresets()
+    return NS.HUNTER_PRESETS
+end
+
+-- Feste Farben: Hellblau für gute eigene/Begleiter-Sachen, Orange für böse Sachen am Gegner
+NS.COLOR_GOOD  = { r = 0.45, g = 0.85, b = 1.00 }
+NS.COLOR_ENEMY = { r = 1.00, g = 0.58, b = 0.15 }
+
+NS.DEFAULTS = {
+    dbVersion = NS.DB_VERSION,
+    locked = false,
+    showIcons = true,
+    warnMissingAspect = false, -- rote Warnung in der Bildschirmmitte, wenn kein Aspekt aktiv ist
+    showBreathTimer = true,    -- Restzeit in Sekunden an Blizzards Atem-Leiste (Unterwasser) anzeigen
+    fontSize = 18,
+    alpha = 1.0,
+    pos = {
+        point = "CENTER",
+        relativePoint = "CENTER",
+        x = 175,
+        y = 20,
+    },
+    minimap = {
+        hide = false,
+        angle = 185,
+    },
+    buffs = {}, -- Standardmäßig leer (für Jäger mit "Falke beschwören" befüllt)
+}
+
+-- Secret-Value-Schutz für WoW 12.0 / Forever (16001)
+local function IsSecret(...)
+    if not issecretvalue then return false end
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if v ~= nil and issecretvalue(v) then
+            return true
+        end
+    end
+    return false
+end
+NS.IsSecret = IsSecret
+
+local function DeepCopy(src)
+    if type(src) ~= "table" then return src end
+    local dst = {}
+    for k, v in pairs(src) do
+        dst[k] = DeepCopy(v)
+    end
+    return dst
+end
+NS.DeepCopy = DeepCopy
+
+function NS.Trim(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Nur echte beschworene Falken (niemals Aspekt des Falken!)
+function NS.IsSummonedHawkName(name)
+    if type(name) ~= "string" then return false end
+    local lower = string.lower(name)
+    if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
+        return false
+    end
+    return lower:find("falke", 1, true) ~= nil or lower:find("hawk", 1, true) ~= nil
+end
+
+-- Gelernte Icon-/Laufzeit-Metadaten & Kampf-Fallback für Spieler-Zauber (z. B. Schnellfeuer)
+local learnedSpellMeta = {}
+local castIdToName = {}
+local combatCastAuras = {}
+
+local function NoteSpellMeta(name, icon, duration, spellId)
+    if type(name) ~= "string" or name == "" then return end
+    local lower = string.lower(name)
+    local meta = learnedSpellMeta[lower]
+    if not meta then
+        meta = {}
+        learnedSpellMeta[lower] = meta
+    end
+    if icon and not NS.IsSecret(icon) then
+        meta.icon = icon
+    end
+    if duration and not NS.IsSecret(duration) and tonumber(duration) and tonumber(duration) > 0 then
+        meta.duration = tonumber(duration)
+    end
+    if spellId and not NS.IsSecret(spellId) and type(spellId) == "number" then
+        castIdToName[spellId] = name
+    end
+end
+
+-- Merkt sich außerhalb des Kampfes Spell-IDs der überwachten Effekte & Falken,
+-- damit sie im Kampf auch dann erkannt werden, wenn C_Spell.GetSpellName secret ist.
+local function NoteWatchedSpellIDs()
+    if InCombatLockdown and InCombatLockdown() then return end
+    local function LearnQuery(q)
+        if not q or q == "" then return end
+        local key = tonumber(q) or q
+        if C_Spell and C_Spell.GetSpellInfo then
+            local ok, info = pcall(C_Spell.GetSpellInfo, key)
+            if ok and type(info) == "table" and not IsSecret(info.spellID, info.name, info.iconID) then
+                if info.spellID and info.name then
+                    NoteSpellMeta(info.name, info.iconID, nil, info.spellID)
+                end
+            end
+        elseif GetSpellInfo then
+            local ok, n, _, icon, _, _, _, id = pcall(GetSpellInfo, key)
+            if ok and n and id and not IsSecret(n, icon, id) then
+                NoteSpellMeta(n, icon, nil, id)
+            end
+        end
+    end
+
+    LearnQuery("Falke beschwören")
+    if NS.db and NS.db.buffs then
+        for _, cfg in ipairs(NS.db.buffs) do
+            if cfg.query then
+                LearnQuery(cfg.query)
+            end
+        end
+    end
+end
+
+function NS.ResolveSpellIcon(query)
+    if type(query) ~= "string" and type(query) ~= "number" then
+        return 134400
+    end
+    local qStr = tostring(query)
+    local lower = string.lower(qStr)
+
+    -- 1) Gelernte echte Icon-Daten bevorzugen
+    local learned = learnedSpellMeta[lower]
+    if learned and learned.icon then
+        return learned.icon
+    end
+
+    -- 2) Live WoW-Spell-API befragen
+    local key = tonumber(query) or qStr
+    if C_Spell and C_Spell.GetSpellTexture then
+        local ok, tex = pcall(C_Spell.GetSpellTexture, key)
+        if ok and tex and not NS.IsSecret(tex) then
+            return tex
+        end
+    end
+    if GetSpellTexture then
+        local ok, tex = pcall(GetSpellTexture, key)
+        if ok and tex and not NS.IsSecret(tex) then
+            return tex
+        end
+    end
+
+    -- 3) Jäger-Presets durchsuchen (exakt oder Teilwort)
+    for _, p in ipairs(NS.HUNTER_PRESETS) do
+        local pLower = string.lower(p.q)
+        if pLower == lower or pLower:find(lower, 1, true) or lower:find(pLower, 1, true) then
+            if p.icon then return p.icon end
+        end
+    end
+
+    -- 4) Fallback
+    if NS.IsSummonedHawkName(qStr) then
+        return 132158
+    end
+    return 134400
+end
+
+local function ResolveSpellDuration(spellName)
+    if type(spellName) ~= "string" or spellName == "" then return nil end
+    local lower = string.lower(spellName)
+
+    local learned = learnedSpellMeta[lower]
+    if learned and learned.duration and learned.duration > 0 then
+        return learned.duration
+    end
+
+    for _, p in ipairs(NS.HUNTER_PRESETS) do
+        local pLower = string.lower(p.q)
+        if pLower == lower or pLower:find(lower, 1, true) or lower:find(pLower, 1, true) then
+            if p.dur and p.dur > 0 then
+                return p.dur
+            end
+        end
+    end
+    return nil
+end
+
+local combatTargetCasts = {}
+
+local function IsEnemyConfig(cfg)
+    if not cfg then return false end
+    local src = cfg.source or "any"
+    if src == "target" then return true end
+    if src == "any" and type(cfg.query) == "string" and cfg.query ~= "" then
+        local qLower = string.lower(cfg.query)
+        for _, p in ipairs(NS.HUNTER_PRESETS) do
+            if p.src == "target" then
+                local pLower = string.lower(p.q)
+                if pLower == qLower or pLower:find(qLower, 1, true) or qLower:find(pLower, 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function GetCurrentTargetKey()
+    if not UnitExists("target") then return nil end
+    if (UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")) then return nil end
+    local okG, guid = pcall(UnitGUID, "target")
+    if okG and type(guid) == "string" and guid ~= "" and not IsSecret(guid) then
+        return guid
+    end
+    return "__target__"
+end
+
+local function RecordCombatCastAura(spellName, spellId, icon)
+    if type(spellName) ~= "string" or spellName == "" then return end
+    local dur = ResolveSpellDuration(spellName)
+    if not dur or dur <= 0 then return end
+    local now = GetTime()
+    local resolvedIcon = icon or NS.ResolveSpellIcon(spellName)
+    NoteSpellMeta(spellName, resolvedIcon, dur, spellId)
+    combatCastAuras[string.lower(spellName)] = {
+        name = spellName,
+        spellId = spellId,
+        icon = resolvedIcon,
+        duration = dur,
+        expirationTime = now + dur,
+        castTime = now,
+    }
+end
+
+local function RecordCombatTargetCast(spellName, spellId, icon)
+    if type(spellName) ~= "string" or spellName == "" then return end
+    if not UnitExists("target") then return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then return end
+    if UnitIsFriend and UnitIsFriend("player", "target") then return end
+    local targetKey = GetCurrentTargetKey()
+    if not targetKey then return end
+    local dur = ResolveSpellDuration(spellName)
+    if not dur or dur <= 0 then return end
+    local now = GetTime()
+    local resolvedIcon = icon or NS.ResolveSpellIcon(spellName)
+    NoteSpellMeta(spellName, resolvedIcon, dur, spellId)
+    combatTargetCasts[targetKey] = combatTargetCasts[targetKey] or {}
+    combatTargetCasts[targetKey][string.lower(spellName)] = {
+        name = spellName,
+        spellId = spellId,
+        icon = resolvedIcon,
+        duration = dur,
+        expirationTime = now + dur,
+        castTime = now,
+    }
+end
+
+-- Laufende Falken-Liste für den Kampf (fängt Secret-Values in WoW 12.0 / Forever ab)
+local combatHawks = {}
+local learnedHawkDuration = 18
+local lastCastHawkTime = 0
+local lastSecretPlayerCastTime = 0
+
+local function PruneExpiredCombatHawks(now)
+    local kept = {}
+    for _, h in ipairs(combatHawks) do
+        if (h.expirationTime or 0) > now then
+            kept[#kept + 1] = h
+        end
+    end
+    combatHawks = kept
+end
+
+local function RecordSummonedHawk(slot, icon)
+    local now = GetTime()
+    PruneExpiredCombatHawks(now)
+
+    -- Wenn ein konkreter Slot aktualisiert wurde, diesen ersetzen
+    if slot then
+        for i, h in ipairs(combatHawks) do
+            if h.slot == slot then
+                h.expirationTime = now + learnedHawkDuration
+                if icon then h.icon = icon end
+                return
+            end
+        end
+    end
+
+    -- Max. 2 Falken: ältester despawnt, wenn ein 3. beschworen wird
+    if #combatHawks >= 2 then
+        table.sort(combatHawks, function(a, b)
+            return (a.expirationTime or 0) < (b.expirationTime or 0)
+        end)
+        table.remove(combatHawks, 1)
+    end
+
+    combatHawks[#combatHawks + 1] = {
+        name = "Falke",
+        icon = icon or 132158,
+        expirationTime = now + learnedHawkDuration,
+        slot = slot,
+        isHawk = true,
+    }
+end
+
+local function IsHawkSummonSpellName(spellName)
+    if type(spellName) ~= "string" then return false end
+    local lower = string.lower(spellName)
+    return (lower:find("falke", 1, true) and lower:find("beschw", 1, true))
+        or (lower:find("summon", 1, true) and lower:find("hawk", 1, true))
+        or lower == "falke beschwören"
+end
+
+-- Alle aktiven Totem-/Beschwörungs-Slots auslesen (nur mit echtem Namen & Restzeit > 0)
+function NS.ScanActiveTotems()
+    local results = {}
+    local sawSecret = false
+    if not GetTotemInfo then return results, false end
+    local maxSlots = MAX_TOTEMS or 4
+    local now = GetTime()
+
+    for slot = 1, maxSlots do
+        local ok, haveTotem, totemName, startTime, duration, icon = pcall(GetTotemInfo, slot)
+        if not ok then
+            sawSecret = true
+        elseif IsSecret(haveTotem, totemName, startTime, duration) then
+            sawSecret = true
+        elseif haveTotem and type(totemName) == "string" and totemName ~= "" then
+            local exp = 0
+            local st = tonumber(startTime) or 0
+            local dur = tonumber(duration) or 0
+
+            if st > 0 and dur > 0 then
+                local rem = (st + dur) - now
+                if rem > 0 and rem <= 3600 then
+                    exp = st + dur
+                    if NS.IsSummonedHawkName(totemName) and dur >= 5 and dur <= 60 then
+                        learnedHawkDuration = dur
+                    end
+                end
+            end
+
+            if exp <= 0 and GetTotemTimeLeft then
+                local okTL, tl = pcall(GetTotemTimeLeft, slot)
+                if not okTL or IsSecret(tl) then
+                    sawSecret = true
+                elseif tl then
+                    local tlNum = tonumber(tl) or 0
+                    if tlNum > 0 then
+                        exp = now + tlNum
+                    end
+                end
+            end
+
+            if exp > now then
+                local safeIcon = (not IsSecret(icon) and icon) or 132158
+                NoteSpellMeta(totemName, safeIcon, dur)
+                results[#results + 1] = {
+                    name = totemName,
+                    icon = safeIcon,
+                    expirationTime = exp,
+                    duration = dur,
+                    slot = slot,
+                    isTotem = true,
+                }
+            end
+        end
+    end
+
+    return results, sawSecret
+end
+
+-- Aktive beschworene Falken filtern (mit Kampf-Cache falls GetTotemInfo im Kampf secret ist)
+function NS.ScanSummonedHawks(totems, sawSecret)
+    local now = GetTime()
+    local allTotems, wasSecret = totems, sawSecret
+    if allTotems == nil then
+        allTotems, wasSecret = NS.ScanActiveTotems()
+    end
+
+    local results = {}
+    for _, t in ipairs(allTotems) do
+        if NS.IsSummonedHawkName(t.name) then
+            results[#results + 1] = {
+                name = "Falke",
+                icon = t.icon or 132158,
+                expirationTime = t.expirationTime,
+                slot = t.slot,
+                isHawk = true,
+            }
+        end
+    end
+
+    -- Wenn GetTotemInfo im Kampf secret war, oder kurz nach dem Wirken (< 1.5s), oder im Kampf mit leerem Ergebnis:
+    -- Kampf-Liste behalten und NICHT löschen!
+    if wasSecret or (#results == 0 and (InCombatLockdown() or (now - lastCastHawkTime) < 1.5)) then
+        PruneExpiredCombatHawks(now)
+        results = {}
+        for _, h in ipairs(combatHawks) do
+            results[#results + 1] = {
+                name = "Falke",
+                icon = h.icon or 132158,
+                expirationTime = h.expirationTime,
+                slot = h.slot,
+                isHawk = true,
+            }
+        end
+    else
+        -- Außerhalb des Kampfes mit lesbaren Server-Werten: exakt synchronisieren
+        combatHawks = {}
+        for _, h in ipairs(results) do
+            combatHawks[#combatHawks + 1] = {
+                name = "Falke",
+                icon = h.icon,
+                expirationTime = h.expirationTime,
+                slot = h.slot,
+                isHawk = true,
+            }
+        end
+    end
+
+    table.sort(results, function(a, b)
+        return (a.expirationTime or 0) < (b.expirationTime or 0)
+    end)
+    return results
+end
+
+-- Generischer Aura-Scanner für beliebige Einheit (player, pet, target, focus, nameplateX) und Filter (HELPFUL / HARMFUL / HARMFUL|PLAYER)
+local lastKnownCache = {}
+local secretAuraTimerCache = {}
+
+local function IsLocalPlayerGUID(guid)
+    if type(guid) ~= "string" or IsSecret(guid) then return false end
+    if UnitGUID then
+        local okP, pGuid = pcall(UnitGUID, "player")
+        if okP and not IsSecret(pGuid) and guid == pGuid then return true end
+        if UnitExists("pet") then
+            local okPet, petGuid = pcall(UnitGUID, "pet")
+            if okPet and not IsSecret(petGuid) and guid == petGuid then return true end
+        end
+    end
+    return false
+end
+
+function NS.ScanUnitAuras(unit, filter)
+    local results = {}
+    if not unit or not UnitExists(unit) then return results, false end
+
+    local cacheKey = unit .. ":" .. filter
+    local sawSecret = false
+    local now = GetTime()
+    local isPlayerFiltered = type(filter) == "string" and (filter:find("PLAYER", 1, true) ~= nil)
+    local presentTimerKeys = {}
+
+    local function PushAura(name, icon, duration, expirationTime, sourceUnit, spellId, auraInstanceID, isFromPlayerOrPet, index)
+        if not name or IsSecret(name) or type(name) ~= "string" or name == "" then
+            sawSecret = true
+            return
+        end
+
+        local safeSpellId = (spellId ~= nil and not IsSecret(spellId)) and spellId or nil
+        local safeInstanceId = (auraInstanceID ~= nil and not IsSecret(auraInstanceID)) and auraInstanceID or nil
+        local safeIcon = (icon ~= nil and not IsSecret(icon)) and icon or NS.ResolveSpellIcon(name)
+
+        local safeDur, safeExp = 0, 0
+        if not IsSecret(duration, expirationTime) then
+            safeDur = tonumber(duration) or 0
+            safeExp = tonumber(expirationTime) or 0
+        else
+            sawSecret = true
+            -- Falls Laufzeit im Kampf secret ist, aber der Name lesbar ist: lokalen Fallback-Timer nutzen
+            local fallbackDur = ResolveSpellDuration(name)
+            if fallbackDur and fallbackDur > 0 then
+                local tKey = cacheKey .. ":" .. tostring(safeInstanceId or safeSpellId or string.lower(name))
+                presentTimerKeys[tKey] = true
+                local cached = secretAuraTimerCache[tKey]
+                if not cached or cached.exp <= now then
+                    cached = { exp = now + fallbackDur, dur = fallbackDur }
+                    secretAuraTimerCache[tKey] = cached
+                end
+                safeDur = cached.dur
+                safeExp = cached.exp
+            end
+        end
+
+        -- Strikte Besitzer-Prüfung: NUR eigener Spieler oder eigener Begleiter (niemals Gruppenmitglieder!)
+        local isMine, sourceKnown = false, false
+        local hasUnitSrc = (sourceUnit ~= nil and not IsSecret(sourceUnit) and type(sourceUnit) == "string" and sourceUnit ~= "")
+        if isPlayerFiltered then
+            sourceKnown = true
+            isMine = true
+        elseif hasUnitSrc then
+            sourceKnown = true
+            isMine = (sourceUnit == "player" or sourceUnit == "pet")
+        elseif isFromPlayerOrPet ~= nil and not IsSecret(isFromPlayerOrPet) and type(isFromPlayerOrPet) == "boolean" then
+            sourceKnown = true
+            isMine = isFromPlayerOrPet
+        elseif safeInstanceId and C_UnitAuras and C_UnitAuras.GetAuraCasterGUID then
+            local okG, cGuid = pcall(C_UnitAuras.GetAuraCasterGUID, unit, safeInstanceId)
+            if okG and cGuid ~= nil and not IsSecret(cGuid) then
+                sourceKnown = true
+                isMine = IsLocalPlayerGUID(cGuid)
+            end
+        end
+
+        NoteSpellMeta(name, safeIcon, safeDur, safeSpellId)
+        results[#results + 1] = {
+            name = name,
+            icon = safeIcon,
+            duration = safeDur,
+            expirationTime = safeExp,
+            spellId = safeSpellId,
+            auraInstanceID = safeInstanceId,
+            isMine = isMine,
+            sourceKnown = sourceKnown,
+            unit = unit,
+            filter = filter,
+            index = index,
+        }
+    end
+
+    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
+    if getByIndex then
+        for i = 1, 40 do
+            local ok, aura = pcall(getByIndex, unit, i, filter)
+            if not ok then sawSecret = true; break end
+            if not aura then break end
+            PushAura(
+                aura.name,
+                aura.icon,
+                aura.duration,
+                aura.expirationTime,
+                aura.sourceUnit,
+                aura.spellId,
+                aura.auraInstanceID,
+                aura.isFromPlayerOrPlayerPet,
+                i
+            )
+        end
+    elseif UnitAura then
+        for i = 1, 40 do
+            local ok, name, icon, _, _, duration, expirationTime, sourceUnit, _, _, spellId = pcall(UnitAura, unit, i, filter)
+            if not ok then sawSecret = true; break end
+            if not name then break end
+            PushAura(name, icon, duration, expirationTime, sourceUnit, spellId, nil, nil, i)
+        end
+    end
+
+    -- Nicht mehr vorhandene Secret-Aura-Timer für diese Einheit/Filter entfernen
+    local prefix = cacheKey .. ":"
+    for k in pairs(secretAuraTimerCache) do
+        if k:sub(1, #prefix) == prefix and not presentTimerKeys[k] then
+            secretAuraTimerCache[k] = nil
+        end
+    end
+
+    if sawSecret and #results == 0 and lastKnownCache[cacheKey] then
+        local kept = {}
+        for _, a in ipairs(lastKnownCache[cacheKey]) do
+            if a.duration == 0 or (a.expirationTime and a.expirationTime > now) then
+                kept[#kept + 1] = a
+            end
+        end
+        return kept, true
+    end
+
+    if not sawSecret then
+        lastKnownCache[cacheKey] = results
+    end
+    return results, sawSecret
+end
+
+-- Für die 1-Klick-Auswahl im Menü: aktive Buffs/Debuffs von Spieler, Begleiter & Ziel sammeln
+function NS.ScanQuickAddAuras(sourceMode)
+    local combined = {}
+    local seen = {}
+
+    local function Collect(unit, filter, tag)
+        if not UnitExists(unit) then return end
+        if unit == "target" and ((UnitInParty and UnitInParty(unit)) or (UnitInRaid and UnitInRaid(unit))) then return end
+        local list = NS.ScanUnitAuras(unit, filter)
+        for _, a in ipairs(list) do
+            local key = string.lower(a.name or "")
+            if key ~= "" and not seen[key] then
+                seen[key] = true
+                combined[#combined + 1] = {
+                    name = a.name,
+                    source = tag,
+                }
+            end
+        end
+    end
+
+    if sourceMode == "player" then
+        Collect("player", "HELPFUL", "player")
+        Collect("player", "HARMFUL", "player")
+    elseif sourceMode == "pet" then
+        Collect("pet", "HELPFUL", "pet")
+        Collect("pet", "HARMFUL", "pet")
+    elseif sourceMode == "target" then
+        Collect("target", "HARMFUL|PLAYER", "target")
+        if not (UnitIsFriend and UnitIsFriend("player", "target")) then
+            Collect("target", "HELPFUL", "target")
+        end
+    else
+        Collect("target", "HARMFUL|PLAYER", "target")
+        Collect("pet", "HELPFUL", "pet")
+        Collect("player", "HELPFUL", "player")
+        Collect("player", "HARMFUL", "player")
+    end
+
+    return combined
+end
+
+local function MatchesEntry(aura, query)
+    if not aura or not aura.name or not query or query == "" then
+        return false
+    end
+    local num = tonumber(query)
+    if num then
+        return aura.spellId == num
+    end
+    return string.lower(aura.name):find(string.lower(query), 1, true) ~= nil
+end
+
+-- Prüft, ob der Spieler aktuell irgendeinen Aspekt-Buff aktiv hat
+local lastKnownHasAspect = true
+
+function NS.IsAspectMissing()
+    if not NS.db or not NS.db.warnMissingAspect then return false end
+    if NS.testMode then return true end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
+    if IsMounted and IsMounted() then return false end
+    if UnitOnTaxi and UnitOnTaxi("player") then return false end
+
+    local sawSecret = false
+    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
+    if getByIndex then
+        for i = 1, 40 do
+            local ok, aura = pcall(getByIndex, "player", i, "HELPFUL")
+            if not ok then sawSecret = true; break end
+            if not aura then break end
+            if IsSecret(aura.name) then
+                sawSecret = true
+            elseif type(aura.name) == "string" then
+                local lower = string.lower(aura.name)
+                if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
+                    lastKnownHasAspect = true
+                    return false
+                end
+            end
+        end
+    elseif UnitBuff then
+        for i = 1, 40 do
+            local ok, name = pcall(UnitBuff, "player", i)
+            if not ok then sawSecret = true; break end
+            if not name then break end
+            if IsSecret(name) then
+                sawSecret = true
+            elseif type(name) == "string" then
+                local lower = string.lower(name)
+                if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
+                    lastKnownHasAspect = true
+                    return false
+                end
+            end
+        end
+    end
+
+    -- Bei Secret-Values im Kampf letzten bekannten Zustand beibehalten (kein Fehlalarm)
+    if sawSecret then
+        return not lastKnownHasAspect
+    end
+
+    lastKnownHasAspect = false
+    return true
+end
+
+-- Prüft, ob ein konfigurierter Eintrag das Beschwören der Falken steuert
+function NS.IsHawkConfigEntry(cfg)
+    if not cfg or not cfg.enabled or not cfg.query or cfg.query == "" then
+        return false
+    end
+    local src = cfg.source or "any"
+    if src ~= "totem" and src ~= "any" then
+        return false
+    end
+    return NS.IsSummonedHawkName(cfg.query)
+end
+
+-- Prüft ob überhaupt zusätzliche Aura-basierte Buffs/Debuffs aktiv konfiguriert sind
+function NS.HasEnabledCustomBuffs()
+    if not NS.db or not NS.db.buffs then return false end
+    for _, cfg in ipairs(NS.db.buffs) do
+        if cfg.enabled and cfg.query and cfg.query ~= "" and (cfg.source or "any") ~= "totem" then
+            return true
+        end
+    end
+    return false
+end
+
+-- Liefert realistische Vorschau-Einträge für den Testmodus (mit echten Zauber-Icons)
+function NS.GetTestDisplayEntries()
+    local entries = {}
+    local db = NS.db
+    local addedHawk = false
+
+    if db and db.buffs then
+        for idx, cfg in ipairs(db.buffs) do
+            if cfg.enabled and cfg.query and cfg.query ~= "" then
+                if NS.IsHawkConfigEntry(cfg) then
+                    if not addedHawk then
+                        addedHawk = true
+                        local hawkIcon = NS.ResolveSpellIcon(cfg.query)
+                        entries[#entries + 1] = {
+                            name = "Falke",
+                            icon = hawkIcon,
+                            isPreview = true,
+                            previewRemaining = 12,
+                            isHawk = true,
+                            isEnemy = false,
+                        }
+                        entries[#entries + 1] = {
+                            name = "Falke",
+                            icon = hawkIcon,
+                            isPreview = true,
+                            previewRemaining = 17,
+                            isHawk = true,
+                            isEnemy = false,
+                        }
+                    end
+                else
+                    entries[#entries + 1] = {
+                        name = cfg.query,
+                        icon = NS.ResolveSpellIcon(cfg.query),
+                        isPreview = true,
+                        previewRemaining = 10 + ((idx * 4) % 15),
+                        isHawk = false,
+                        isEnemy = IsEnemyConfig(cfg),
+                    }
+                end
+            end
+        end
+    end
+
+    if #entries == 0 then
+        local hawkIcon = NS.ResolveSpellIcon("Falke beschwören")
+        entries = {
+            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 12, isHawk = true, isEnemy = false },
+            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 17, isHawk = true, isEnemy = false },
+            { name = "Schlangenbiss", icon = NS.ResolveSpellIcon("Schlangenbiss"), isPreview = true, previewRemaining = 15, isHawk = false, isEnemy = true },
+        }
+    end
+
+    while #entries > NS.MAX_TRACKED_ITEMS do
+        table.remove(entries)
+    end
+
+    return entries
+end
+
+-- Liefert alle aktuell aktiven Einträge aus der überwachten Liste (max. 8)
+function NS.GetActiveDisplayEntries()
+    local entries = {}
+    local db = NS.db
+    local now = GetTime()
+
+    if not db or not db.buffs or #db.buffs == 0 then
+        return entries
+    end
+
+    -- Abgelaufene Kampf-Zauber (Spieler/Pet & pro Ziel) bereinigen
+    for k, c in pairs(combatCastAuras) do
+        if (c.expirationTime or 0) <= now then
+            combatCastAuras[k] = nil
+        end
+    end
+    for tKey, map in pairs(combatTargetCasts) do
+        local anyLeft = false
+        for k, c in pairs(map) do
+            if (c.expirationTime or 0) <= now then
+                map[k] = nil
+            else
+                anyLeft = true
+            end
+        end
+        if not anyLeft then
+            combatTargetCasts[tKey] = nil
+        end
+    end
+
+    -- Nur die wirklich benötigten Quellen & Einheiten scannen
+    local needHawks, needTotems, needPlayer, needPet, needTarget = false, false, false, false, false
+    for _, cfg in ipairs(db.buffs) do
+        if cfg.enabled and cfg.query and cfg.query ~= "" then
+            if NS.IsHawkConfigEntry(cfg) then
+                needHawks = true
+                needTotems = true
+            else
+                local src = cfg.source or "any"
+                if src == "any" then
+                    needPlayer, needPet, needTarget, needTotems = true, true, true, true
+                elseif src == "totem" then
+                    needTotems = true
+                elseif src == "player" then
+                    needPlayer = true
+                elseif src == "pet" then
+                    needPet = true
+                elseif src == "target" then
+                    needTarget = true
+                end
+            end
+        end
+    end
+
+    local totems, sawTotemSecret = {}, false
+    if needTotems then
+        totems, sawTotemSecret = NS.ScanActiveTotems()
+    end
+
+    if needHawks then
+        for _, h in ipairs(NS.ScanSummonedHawks(totems, sawTotemSecret)) do
+            h.isEnemy = false
+            entries[#entries + 1] = h
+        end
+    end
+
+    local playerAuras, sawPlayerSecret = {}, false
+    if needPlayer then
+        local h, s1 = NS.ScanUnitAuras("player", "HELPFUL")
+        local d, s2 = NS.ScanUnitAuras("player", "HARMFUL")
+        sawPlayerSecret = s1 or s2
+        for _, a in ipairs(h) do playerAuras[#playerAuras + 1] = a end
+        for _, a in ipairs(d) do playerAuras[#playerAuras + 1] = a end
+    end
+
+    local petAuras, sawPetSecret = {}, false
+    if needPet and UnitExists("pet") then
+        local h, s1 = NS.ScanUnitAuras("pet", "HELPFUL")
+        local d, s2 = NS.ScanUnitAuras("pet", "HARMFUL")
+        sawPetSecret = s1 or s2
+        for _, a in ipairs(h) do petAuras[#petAuras + 1] = a end
+        for _, a in ipairs(d) do petAuras[#petAuras + 1] = a end
+    end
+
+    -- Gegner-Auren: NUR aktuelles Ziel ("target"), lebendig, nicht in Gruppe/Raid!
+    -- Strikt nur eigene Debuffs/Stiche – niemals von Gruppenmitgliedern!
+    local enemyAuras, sawTargetSecret = {}, false
+    local currentTargetKey = nil
+    local targetIsLiveEnemy = false
+
+    if needTarget and UnitExists("target")
+        and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost("target"))
+        and not ((UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target"))) then
+
+        targetIsLiveEnemy = true
+        currentTargetKey = GetCurrentTargetKey()
+        local seenPerUnit = {}
+
+        local ownHarm, sOwn = NS.ScanUnitAuras("target", "HARMFUL|PLAYER")
+        if sOwn then sawTargetSecret = true end
+        for _, a in ipairs(ownHarm) do
+            local k = tostring(a.auraInstanceID or string.lower(a.name or ""))
+            if not seenPerUnit[k] then
+                seenPerUnit[k] = true
+                a.unitGUID = currentTargetKey
+                a.isEnemy = true
+                enemyAuras[#enemyAuras + 1] = a
+            end
+        end
+
+        local allHarm, sAll = NS.ScanUnitAuras("target", "HARMFUL")
+        if sAll then sawTargetSecret = true end
+        for _, a in ipairs(allHarm) do
+            if a.isMine then
+                local k = tostring(a.auraInstanceID or string.lower(a.name or ""))
+                if not seenPerUnit[k] then
+                    seenPerUnit[k] = true
+                    a.unitGUID = currentTargetKey
+                    a.isEnemy = true
+                    enemyAuras[#enemyAuras + 1] = a
+                end
+            end
+        end
+
+        if not (UnitIsFriend and UnitIsFriend("player", "target")) then
+            local helpList, sHelp = NS.ScanUnitAuras("target", "HELPFUL")
+            if sHelp then sawTargetSecret = true end
+            for _, a in ipairs(helpList) do
+                a.unitGUID = currentTargetKey
+                a.isEnemy = true
+                enemyAuras[#enemyAuras + 1] = a
+            end
+        end
+    end
+
+    local seenEntry = {}
+    local seenNames = {}
+
+    local function TryMatchList(list, cfg, isEnemyEntry)
+        for _, aura in ipairs(list) do
+            if MatchesEntry(aura, cfg.query) then
+                local dedupKey = tostring(aura.unitGUID or aura.unit or "totem") .. ":" .. tostring(aura.spellId or aura.name) .. ":" .. tostring(aura.auraInstanceID or aura.index or aura.slot or 0)
+                if not seenEntry[dedupKey] then
+                    seenEntry[dedupKey] = true
+                    local lowerName = string.lower(aura.name or "")
+                    seenNames[lowerName] = true
+                    local castMap = isEnemyEntry and (currentTargetKey and combatTargetCasts[currentTargetKey]) or combatCastAuras
+                    if castMap and castMap[lowerName] then
+                        if aura.expirationTime and aura.expirationTime > now then
+                            castMap[lowerName].expirationTime = aura.expirationTime
+                        end
+                        if aura.icon then
+                            castMap[lowerName].icon = aura.icon
+                        end
+                    end
+                    entries[#entries + 1] = {
+                        name = aura.name,
+                        icon = aura.icon or NS.ResolveSpellIcon(aura.name),
+                        expirationTime = aura.expirationTime or 0,
+                        duration = aura.duration or 0,
+                        isHawk = false,
+                        isEnemy = isEnemyEntry and true or false,
+                    }
+                end
+            end
+        end
+    end
+
+    -- Außerhalb des Kampfes mit vollständig lesbaren Auren: abgelaufene/weggeklickte Buffs & Ziel-DoTs bereinigen
+    if not InCombatLockdown() and needPlayer and not sawPlayerSecret then
+        for k, cast in pairs(combatCastAuras) do
+            local foundReal = false
+            for _, a in ipairs(playerAuras) do
+                if string.lower(a.name or "") == k then
+                    foundReal = true
+                    break
+                end
+            end
+            if not foundReal and (now - (cast.castTime or 0)) > 1.5 then
+                for _, cfg in ipairs(db.buffs) do
+                    if cfg.enabled and (cfg.source == "player") and MatchesEntry(cast, cfg.query) then
+                        combatCastAuras[k] = nil
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if not InCombatLockdown() and targetIsLiveEnemy and currentTargetKey and not sawTargetSecret and combatTargetCasts[currentTargetKey] then
+        for k, cast in pairs(combatTargetCasts[currentTargetKey]) do
+            local foundReal = false
+            for _, a in ipairs(enemyAuras) do
+                if string.lower(a.name or "") == k then
+                    foundReal = true
+                    break
+                end
+            end
+            if not foundReal and (now - (cast.castTime or 0)) > 1.5 then
+                combatTargetCasts[currentTargetKey][k] = nil
+            end
+        end
+    end
+
+    for _, cfg in ipairs(db.buffs) do
+        if cfg.enabled and cfg.query and cfg.query ~= "" and not NS.IsHawkConfigEntry(cfg) then
+            local src = cfg.source or "any"
+            if src == "player" or src == "any" then
+                TryMatchList(playerAuras, cfg, false)
+            end
+            if src == "pet" or src == "any" then
+                TryMatchList(petAuras, cfg, false)
+            end
+            if src == "target" or src == "any" then
+                TryMatchList(enemyAuras, cfg, true)
+            end
+            -- Auch aktive Nicht-Falken-Totems am Boden mitprüfen
+            if src == "totem" or src == "any" then
+                for _, t in ipairs(totems) do
+                    if not NS.IsSummonedHawkName(t.name) and MatchesEntry(t, cfg.query) then
+                        local dedupKey = "totem:" .. tostring(t.slot)
+                        if not seenEntry[dedupKey] then
+                            seenEntry[dedupKey] = true
+                            seenNames[string.lower(t.name or "")] = true
+                            entries[#entries + 1] = {
+                                name = t.name,
+                                icon = t.icon or NS.ResolveSpellIcon(t.name),
+                                expirationTime = t.expirationTime or 0,
+                                duration = t.duration or 0,
+                                isHawk = false,
+                                isEnemy = false,
+                            }
+                        end
+                    end
+                end
+            end
+
+            -- Kampf-Fallback über UNIT_SPELLCAST_SUCCEEDED:
+            if IsEnemyConfig(cfg) then
+                -- Stiche / Gegner-DoTs NUR anzeigen, wenn das betreffende Ziel gerade anvisiert ist
+                if targetIsLiveEnemy and currentTargetKey and combatTargetCasts[currentTargetKey] then
+                    local allowTargetFallback = InCombatLockdown() or sawTargetSecret
+                    for k, cast in pairs(combatTargetCasts[currentTargetKey]) do
+                        if (cast.expirationTime or 0) > now and not seenNames[k] and MatchesEntry(cast, cfg.query) then
+                            if allowTargetFallback or (now - (cast.castTime or 0)) < 1.5 then
+                                seenNames[k] = true
+                                entries[#entries + 1] = {
+                                    name = cast.name,
+                                    icon = cast.icon or NS.ResolveSpellIcon(cast.name),
+                                    expirationTime = cast.expirationTime,
+                                    duration = cast.duration or 0,
+                                    isHawk = false,
+                                    isEnemy = true,
+                                }
+                            end
+                        end
+                    end
+                end
+            else
+                local allowCastFallback = InCombatLockdown()
+                    or (src == "player" and sawPlayerSecret)
+                    or (src == "pet" and sawPetSecret)
+                    or (src == "any" and (sawPlayerSecret or sawPetSecret))
+
+                for k, cast in pairs(combatCastAuras) do
+                    if (cast.expirationTime or 0) > now and not seenNames[k] and MatchesEntry(cast, cfg.query) then
+                        if allowCastFallback or (now - (cast.castTime or 0)) < 1.5 then
+                            seenNames[k] = true
+                            entries[#entries + 1] = {
+                                name = cast.name,
+                                icon = cast.icon or NS.ResolveSpellIcon(cast.name),
+                                expirationTime = cast.expirationTime,
+                                duration = cast.duration or 0,
+                                isHawk = false,
+                                isEnemy = false,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Maximal 8 Zeilen gleichzeitig untereinander anzeigen
+    while #entries > NS.MAX_TRACKED_ITEMS do
+        table.remove(entries)
+    end
+
+    return entries
+end
+
+function NS.AddTrackedBuff(rawQuery, source)
+    local q = NS.Trim(rawQuery)
+    if q == "" then return false, "Bitte einen Buff-/Debuff-Namen oder eine Zauber-ID eingeben." end
+    local src = source or "any"
+    local lowerQ = string.lower(q)
+    for _, item in ipairs(NS.db.buffs) do
+        if string.lower(item.query or "") == lowerQ and (item.source or "any") == src then
+            item.enabled = true
+            NS.RefreshAll()
+            return false, "Eintrag ist bereits in der Liste (aktiviert)."
+        end
+    end
+    if #NS.db.buffs >= NS.MAX_TRACKED_ITEMS then
+        return false, "Maximal " .. NS.MAX_TRACKED_ITEMS .. " Einträge möglich."
+    end
+    table.insert(NS.db.buffs, { query = q, source = src, enabled = true })
+    NoteWatchedSpellIDs()
+    NS.RefreshAll()
+    return true, "Hinzugefügt: " .. q .. " (" .. (NS.SOURCE_LABELS[src] or src) .. ")"
+end
+
+function NS.RemoveTrackedBuff(index)
+    if NS.db.buffs[index] then
+        table.remove(NS.db.buffs, index)
+        NS.RefreshAll()
+    end
+end
+
+function NS.ResetPosition()
+    NS.db.pos = DeepCopy(NS.DEFAULTS.pos)
+    if NS.ApplyTrackerPosition then
+        NS.ApplyTrackerPosition()
+    end
+end
+
+function NS.RefreshAll()
+    if NS.UpdateTracker then NS.UpdateTracker() end
+    if NS.UpdateBreathTimer then NS.UpdateBreathTimer() end
+    if NS.UpdateMinimapButton then NS.UpdateMinimapButton() end
+    if NS.RefreshOptions then NS.RefreshOptions() end
+end
+
+local function InitDB()
+    if type(DinoHelperDB) ~= "table" then
+        DinoHelperDB = {}
+    end
+
+    local oldVer = DinoHelperDB.dbVersion or 0
+    if oldVer < 2 then
+        DinoHelperDB.buffs = {}
+    end
+
+    for k, v in pairs(NS.DEFAULTS) do
+        if DinoHelperDB[k] == nil then
+            DinoHelperDB[k] = DeepCopy(v)
+        end
+    end
+    if type(DinoHelperDB.pos) ~= "table" then
+        DinoHelperDB.pos = DeepCopy(NS.DEFAULTS.pos)
+    end
+    if type(DinoHelperDB.minimap) ~= "table" then
+        DinoHelperDB.minimap = DeepCopy(NS.DEFAULTS.minimap)
+    elseif DinoHelperDB.minimap.angle == 220 then
+        -- Weg von Dino_Questfortschritt (222°) schieben
+        DinoHelperDB.minimap.angle = 185
+    end
+    if type(DinoHelperDB.buffs) ~= "table" then
+        DinoHelperDB.buffs = {}
+    end
+
+    -- Migration v3: Für Jäger "Falke beschwören" direkt in die reguläre Liste legen,
+    -- damit man ihn normal ein-/ausschalten, entfernen oder wieder hinzufügen kann.
+    if oldVer < 3 then
+        if NS.GetPlayerClassFile() == "HUNTER" then
+            local hasHawk = false
+            for _, item in ipairs(DinoHelperDB.buffs) do
+                if NS.IsSummonedHawkName(item.query) then
+                    hasHawk = true
+                    break
+                end
+            end
+            if not hasHawk and #DinoHelperDB.buffs < NS.MAX_TRACKED_ITEMS then
+                table.insert(DinoHelperDB.buffs, 1, {
+                    query = "Falke beschwören",
+                    source = "totem",
+                    enabled = true,
+                })
+            end
+        end
+        DinoHelperDB.dbVersion = NS.DB_VERSION
+    end
+
+    while #DinoHelperDB.buffs > NS.MAX_TRACKED_ITEMS do
+        table.remove(DinoHelperDB.buffs)
+    end
+
+    NS.db = DinoHelperDB
+end
+
+function NS.Print(msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cff33d17a[Dino Helper]|r " .. tostring(msg))
+end
+
+SLASH_DINOHELPER1 = "/dh"
+SLASH_DINOHELPER2 = "/dinohelper"
+SlashCmdList["DINOHELPER"] = function(msg)
+    if not NS.IsHunter() or not NS.db then
+        NS.Print("Dino Helper ist nur für Jäger aktiv.")
+        return
+    end
+    local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = string.lower(cmd or "")
+
+    if cmd == "" or cmd == "config" or cmd == "options" or cmd == "menu" then
+        if NS.ToggleOptions then NS.ToggleOptions() end
+    elseif cmd == "lock" or cmd == "unlock" then
+        NS.db.locked = not NS.db.locked
+        NS.Print(NS.db.locked and "Fenster gesperrt." or "Fenster entsperrt – du kannst es jetzt verschieben.")
+        NS.RefreshAll()
+    elseif cmd == "reset" then
+        NS.ResetPosition()
+        NS.Print("Position neben dem Charakter zurückgesetzt.")
+    elseif cmd == "add" then
+        local _, info = NS.AddTrackedBuff(rest, "any")
+        NS.Print(info)
+    elseif cmd == "test" then
+        NS.testMode = not NS.testMode
+        NS.Print(NS.testMode and "Testmodus aktiviert." or "Testmodus deaktiviert.")
+        NS.RefreshAll()
+    elseif cmd == "debug" then
+        local inC = InCombatLockdown and InCombatLockdown() or false
+        local listParts = {}
+        for _, cfg in ipairs(NS.db.buffs or {}) do
+            listParts[#listParts + 1] = string.format("%s(%s%s)", tostring(cfg.query), tostring(cfg.source or "any"), cfg.enabled and "" or ",aus")
+        end
+        NS.Print(string.format("Debug v%s | Kampf=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+
+        local maxSlots = MAX_TOTEMS or 4
+        for slot = 1, maxSlots do
+            local ok, have, name, _, dur = pcall(GetTotemInfo, slot)
+            local ok2, tl = pcall(GetTotemTimeLeft, slot)
+            if IsSecret(have, name) or (type(name) == "string" and name ~= "") then
+                local nStr = IsSecret(name) and "(SECRET)" or tostring(name)
+                local dStr = IsSecret(dur) and "(SECRET)" or tostring(dur)
+                local tlStr = IsSecret(tl) and "(SECRET)" or tostring(tl)
+                NS.Print(string.format("  Totem %d: %s dur=%s tl=%s", slot, nStr, dStr, tlStr))
+            end
+        end
+
+        local function DumpAuras(unit, filter, onlyIfAny)
+            if not UnitExists(unit) then
+                if not onlyIfAny then NS.Print(string.format("  %s [%s]: kein Ziel", unit, filter)) end
+                return 0
+            end
+            local get = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
+            if not get then return 0 end
+            local nowT = GetTime()
+            local count = 0
+            for i = 1, 8 do
+                local ok, a = pcall(get, unit, i, filter)
+                if not ok then NS.Print(string.format("  %s [%s] #%d: pcall error", unit, filter, i)); break end
+                if not a then break end
+                count = count + 1
+                local nm = IsSecret(a.name) and "(SECRET)" or tostring(a.name)
+                local su = IsSecret(a.sourceUnit) and "(SECRET)" or tostring(a.sourceUnit)
+                local fp = IsSecret(a.isFromPlayerOrPlayerPet) and "(SECRET)" or tostring(a.isFromPlayerOrPlayerPet)
+                local rem = IsSecret(a.expirationTime) and "(SECRET)" or string.format("%.1fs", math.max(0, (tonumber(a.expirationTime) or 0) - nowT))
+                NS.Print(string.format("  %s [%s] #%d: %s src=%s mine=%s rem=%s", unit, filter, i, nm, su, fp, rem))
+            end
+            if count == 0 and not onlyIfAny then
+                NS.Print(string.format("  %s [%s]: 0 Auren", unit, filter))
+            end
+            return count
+        end
+
+        if UnitExists("target") then
+            DumpAuras("target", "HARMFUL|PLAYER", false)
+            DumpAuras("target", "HARMFUL", false)
+        else
+            NS.Print("  target: kein Ziel")
+        end
+        DumpAuras("player", "HELPFUL", false)
+    else
+        NS.Print("Befehle: |cffffffff/dh|r (Menü), |cffffffff/dh lock|r (Sperren/Verschieben), |cffffffff/dh test|r (Testmodus), |cffffffff/dh reset|r (Position)")
+    end
+end
+
+function DinoHelper_OnCompartmentClick(_, buttonName)
+    if not NS.IsHunter() or not NS.db then
+        NS.Print("Dino Helper ist nur für Jäger aktiv.")
+        return
+    end
+    if buttonName == "RightButton" then
+        NS.db.locked = not NS.db.locked
+        NS.RefreshAll()
+    else
+        if NS.ToggleOptions then NS.ToggleOptions() end
+    end
+end
+
+function DinoHelper_OnCompartmentEnter(_, menuButtonFrame)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(menuButtonFrame, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Dino Helper", 0.2, 0.82, 0.48)
+    GameTooltip:AddLine("Linksklick: Einstellungen öffnen", 1, 1, 1)
+    GameTooltip:AddLine("Rechtsklick: Sperren / Verschieben", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end
+
+function DinoHelper_OnCompartmentLeave()
+    if GameTooltip then GameTooltip:Hide() end
+end
+
+local eventFrame = CreateFrame("Frame")
+-- Events einzeln & abgesichert registrieren: kennt der Client ein Event nicht,
+-- darf das NICHT das ganze Addon abbrechen.
+local function SafeRegister(ev)
+    local ok = pcall(eventFrame.RegisterEvent, eventFrame, ev)
+    return ok
+end
+SafeRegister("ADDON_LOADED")
+SafeRegister("PLAYER_ENTERING_WORLD")
+SafeRegister("PLAYER_TOTEM_UPDATE")
+SafeRegister("UNIT_SPELLCAST_SUCCEEDED")
+SafeRegister("UNIT_AURA")
+SafeRegister("PLAYER_TARGET_CHANGED")
+SafeRegister("UNIT_HEALTH")
+SafeRegister("UNIT_PET")
+SafeRegister("PLAYER_REGEN_DISABLED")
+SafeRegister("PLAYER_REGEN_ENABLED")
+SafeRegister("MIRROR_TIMER_START")
+SafeRegister("MIRROR_TIMER_STOP")
+SafeRegister("MIRROR_TIMER_PAUSE")
+
+local initialized = false
+
+local function TryInitialize()
+    if initialized then return true end
+    local cls = NS.GetPlayerClassFile()
+    if cls == nil then
+        -- Falls UnitClass bei ADDON_LOADED noch nil ist, auf PLAYER_ENTERING_WORLD warten
+        return false
+    end
+    if cls ~= "HUNTER" then
+        eventFrame:UnregisterAllEvents()
+        return false
+    end
+    initialized = true
+    InitDB()
+    -- Jeden Startschritt einzeln absichern: ein Fehler darf nicht Minimap-Button & Co. mitreißen
+    local function SafeStep(label, fn)
+        if not fn then return end
+        local ok, err = pcall(fn)
+        if not ok then
+            NS.Print("|cffff5555Fehler in " .. label .. ":|r " .. tostring(err))
+        end
+    end
+    SafeStep("Tracker", NS.CreateTracker)
+    SafeStep("Atem-Timer", NS.CreateBreathTimer)
+    SafeStep("Menü", NS.CreateOptions)
+    SafeStep("Minimap-Button", NS.CreateMinimapButton)
+    SafeStep("Zauber-Cache", NoteWatchedSpellIDs)
+    SafeStep("Aktualisierung", NS.RefreshAll)
+    SafeStep("Atem-Sync", NS.SyncBreathTimer)
+    return true
+end
+
+eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5, arg6)
+    if event == "ADDON_LOADED" then
+        if arg1 ~= ADDON_NAME then return end
+        TryInitialize()
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if arg1 == "player" and NS.db then
+            -- Secret-Check IMMER vor jedem Wahrheitstest (sonst Lua-Fehler im Kampf)
+            local spellId
+            if IsSecret(arg3) then
+                lastSecretPlayerCastTime = GetTime()
+            elseif type(arg3) == "number" then
+                spellId = arg3
+            elseif not IsSecret(arg2) and type(arg2) == "number" then
+                spellId = arg2
+            end
+            local spellName
+            if spellId then
+                spellName = castIdToName[spellId]
+                if not spellName then
+                    if C_Spell and C_Spell.GetSpellName then
+                        local ok, n = pcall(C_Spell.GetSpellName, spellId)
+                        if ok and not IsSecret(n) then spellName = n end
+                    elseif GetSpellInfo then
+                        local ok, n = pcall(GetSpellInfo, spellId)
+                        if ok and not IsSecret(n) then spellName = n end
+                    end
+                    if spellName and not InCombatLockdown() then
+                        castIdToName[spellId] = spellName
+                    end
+                end
+            end
+            if IsHawkSummonSpellName(spellName) then
+                local icon = 132158
+                if spellId then
+                    if C_Spell and C_Spell.GetSpellTexture then
+                        local ok, tex = pcall(C_Spell.GetSpellTexture, spellId)
+                        if ok and tex and not IsSecret(tex) then icon = tex end
+                    elseif GetSpellTexture then
+                        local ok, tex = pcall(GetSpellTexture, spellId)
+                        if ok and tex and not IsSecret(tex) then icon = tex end
+                    end
+                end
+                lastCastHawkTime = GetTime()
+                RecordSummonedHawk(nil, icon)
+                if NS.UpdateTracker then NS.UpdateTracker() end
+            elseif spellName and NS.db.buffs then
+                local icon
+                if spellId then
+                    if C_Spell and C_Spell.GetSpellTexture then
+                        local ok, tex = pcall(C_Spell.GetSpellTexture, spellId)
+                        if ok and tex and not IsSecret(tex) then icon = tex end
+                    elseif GetSpellTexture then
+                        local ok, tex = pcall(GetSpellTexture, spellId)
+                        if ok and tex and not IsSecret(tex) then icon = tex end
+                    end
+                end
+                local fakeAura = { name = spellName, spellId = spellId }
+                for _, cfg in ipairs(NS.db.buffs) do
+                    if cfg.enabled and cfg.query and cfg.query ~= "" and not NS.IsHawkConfigEntry(cfg) then
+                        if MatchesEntry(fakeAura, cfg.query) then
+                            if IsEnemyConfig(cfg) then
+                                RecordCombatTargetCast(spellName, spellId, icon)
+                            else
+                                RecordCombatCastAura(spellName, spellId, icon)
+                            end
+                            if NS.UpdateTracker then NS.UpdateTracker() end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    elseif event == "PLAYER_TOTEM_UPDATE" then
+        if NS.db then
+            local slot = tonumber(arg1)
+            local now = GetTime()
+            -- Fallback nur, wenn gerade ein Spieler-Zauber mit geheimer SpellID stattfand
+            if slot and InCombatLockdown()
+                and (now - lastSecretPlayerCastTime) <= 0.30
+                and (now - lastCastHawkTime) > 0.30
+                and GetTotemInfo then
+                local ok, haveTotem, totemName, startTime, duration = pcall(GetTotemInfo, slot)
+                if (not ok) or IsSecret(haveTotem, totemName, startTime, duration) then
+                    lastCastHawkTime = now
+                    RecordSummonedHawk(slot, 132158)
+                end
+            end
+            if NS.UpdateTracker then NS.UpdateTracker() end
+        end
+    elseif event == "UNIT_AURA" then
+        if not NS.db then return end
+        if arg1 == "player" and NS.db.warnMissingAspect and NS.UpdateAspectWarning then
+            NS.UpdateAspectWarning()
+        end
+        if NS.HasEnabledCustomBuffs() then
+            if arg1 == "player" or arg1 == "pet" or arg1 == "target" then
+                if NS.UpdateTracker then NS.UpdateTracker() end
+            end
+        end
+        if (arg1 == "player" or arg1 == "pet" or arg1 == "target") and NS.RefreshActiveBuffButtons then
+            NS.RefreshActiveBuffButtons()
+        end
+    elseif event == "PLAYER_TARGET_CHANGED" then
+        combatTargetCasts["__target__"] = nil
+        if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
+            NS.UpdateTracker()
+        end
+        if NS.RefreshActiveBuffButtons then
+            NS.RefreshActiveBuffButtons()
+        end
+    elseif event == "UNIT_HEALTH" then
+        if arg1 == "target" and NS.db and UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then
+            local okG, guid = pcall(UnitGUID, "target")
+            if okG and type(guid) == "string" and not IsSecret(guid) then
+                combatTargetCasts[guid] = nil
+            end
+            combatTargetCasts["__target__"] = nil
+            if NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
+                NS.UpdateTracker()
+            end
+        end
+    elseif event == "UNIT_PET" then
+        if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
+            NS.UpdateTracker()
+        end
+        if NS.RefreshActiveBuffButtons then
+            NS.RefreshActiveBuffButtons()
+        end
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        if not initialized then
+            TryInitialize()
+        end
+        if NS.db then
+            NoteWatchedSpellIDs()
+            if NS.UpdateMinimapButton then NS.UpdateMinimapButton() end
+            if NS.UpdateTracker then NS.UpdateTracker() end
+            if NS.SyncBreathTimer then NS.SyncBreathTimer() end
+        end
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        NoteWatchedSpellIDs()
+        if NS.db and NS.UpdateTracker then
+            NS.UpdateTracker()
+        end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if NS.db and NS.UpdateTracker then
+            NS.UpdateTracker()
+        end
+    elseif event == "MIRROR_TIMER_START" then
+        if NS.db and NS.OnMirrorTimerStart then
+            NS.OnMirrorTimerStart(arg1, arg2, arg3, arg4, arg5, arg6)
+        end
+    elseif event == "MIRROR_TIMER_STOP" then
+        if NS.db and NS.OnMirrorTimerStop then
+            NS.OnMirrorTimerStop(arg1)
+        end
+    elseif event == "MIRROR_TIMER_PAUSE" then
+        if NS.db and NS.OnMirrorTimerPause then
+            NS.OnMirrorTimerPause(arg1)
+        end
+    end
+end)
