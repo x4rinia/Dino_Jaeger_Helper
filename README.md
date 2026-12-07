@@ -13,6 +13,8 @@
 > Dieses Addon ist **ausschließlich für die Klasse Jäger (`HUNTER`)** entwickelt.  
 > Auf allen anderen Klassen bleibt **Dino Helper** komplett inaktiv (kein Fenster, kein Minimap-Button, keine registrierten Events).
 
+> **Hinweis zur Eiskältefalle:** Die Überwachung der **Eiskältefalle** ist aktuell noch in Arbeit und funktioniert noch nicht.
+
 ---
 
 ## 📦 Installation über WoWUp
