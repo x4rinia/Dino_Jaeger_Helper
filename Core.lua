@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.7"
+NS.VERSION = "1.6.8"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -801,20 +801,69 @@ end
 local enteredWorld = false
 local lastKnownHasAspect = true
 local lastKnownAspectName = nil
+local lastKnownAspectInstanceID = nil
+local lastKnownPlayerAuraIDs = {}
+local hasBaselinePlayerAuraIDs = false
+local lastAspectRemovedTime = 0
+local lastAspectCastTime = 0
 local aspectLoginGraceUntil = 0
+
+local function IsPossibleAspectCandidate(aura, requireZeroDuration)
+    if type(aura) ~= "table" or IsSecret(aura) then
+        return not requireZeroDuration
+    end
+    if aura.isHarmful ~= nil and not IsSecret(aura.isHarmful) and aura.isHarmful == true then
+        return false
+    end
+    local dur = aura.duration
+    if dur ~= nil and not IsSecret(dur) and type(dur) == "number" then
+        if dur > 0 then
+            return false
+        end
+        if dur == 0 then
+            return true
+        end
+    end
+    return not requireZeroDuration
+end
+
+local function PickAspectCandidate(newAuraIDs, requireZeroDuration)
+    for _, item in ipairs(newAuraIDs) do
+        local a = item.aura
+        if type(a) == "table" and not IsSecret(a) and a.duration ~= nil and not IsSecret(a.duration) and a.duration == 0 then
+            if IsPossibleAspectCandidate(a, true) then
+                return item
+            end
+        end
+    end
+    if not requireZeroDuration then
+        for _, item in ipairs(newAuraIDs) do
+            if IsPossibleAspectCandidate(item.aura, false) then
+                return item
+            end
+        end
+    end
+    return nil
+end
 
 local function SyncAspectState(forceAllowEmpty)
     if not enteredWorld then
         return lastKnownHasAspect
     end
 
-    -- 1) Haltungs-/Aspekt-Leiste prüfen (funktioniert oft auch dann, wenn Auren secret sind)
+    -- A) Haltungs-/Aspekt-Leiste prüfen
+    local shapeshiftActive = false
+    local shapeshiftName = nil
     if GetNumShapeshiftForms and GetShapeshiftFormInfo then
         local okN, numForms = pcall(GetNumShapeshiftForms)
         if okN and type(numForms) == "number" and not IsSecret(numForms) and numForms > 0 then
+            local sawAspectForm = false
+            local sawSecretForm = false
             for i = 1, numForms do
                 local okF, _, active, _, spellId = pcall(GetShapeshiftFormInfo, i)
-                if okF and not IsSecret(active) and active == true then
+                if not okF or IsSecret(active) then
+                    sawSecretForm = true
+                else
                     local sName = nil
                     if spellId ~= nil and not IsSecret(spellId) then
                         sName = castIdToName[spellId]
@@ -826,101 +875,223 @@ local function SyncAspectState(forceAllowEmpty)
                             if okS and not IsSecret(n) and type(n) == "string" then sName = n end
                         end
                     end
-                    if IsAspectNameOrId(sName, spellId) or spellId == nil or IsSecret(spellId) then
-                        lastKnownHasAspect = true
+                    local isAspectForm = IsAspectNameOrId(sName, spellId) or (spellId == nil)
+                    if IsSecret(spellId) then
+                        sawSecretForm = true
+                    elseif isAspectForm then
+                        sawAspectForm = true
+                    end
+                    if active == true and (isAspectForm or IsSecret(spellId)) then
+                        shapeshiftActive = true
                         if type(sName) == "string" and sName ~= "" then
-                            lastKnownAspectName = string.lower(sName)
+                            shapeshiftName = sName
                         end
-                        return true
+                        break
                     end
                 end
             end
-        end
-    end
-
-    -- 2) Direkte Abfrage per Aspekt-Namen (auch bei gekürzten/verschleierten Listen zuverlässig)
-    if type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataBySpellName then
-        for _, name in ipairs(ASPECT_NAMES) do
-            local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL")
-            if ok and aura ~= nil then
-                lastKnownHasAspect = true
-                lastKnownAspectName = string.lower(name)
-                return true
+            if sawAspectForm and not sawSecretForm and not shapeshiftActive then
+                lastKnownHasAspect = false
+                lastKnownAspectName = nil
+                lastKnownAspectInstanceID = nil
+                return false
             end
         end
     end
 
-    -- 3) Direkte Abfrage per bekannter/gelernter Aspekt-SpellID
-    if type(C_UnitAuras) == "table" and C_UnitAuras.GetPlayerAuraBySpellID then
-        for id in pairs(ASPECT_SPELL_IDS) do
-            local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
-            if ok and aura ~= nil then
-                lastKnownHasAspect = true
-                return true
-            end
-        end
-    end
-
-    -- 4) Vollständiger Buff-Scan auf "player"
+    -- B) Alle "player" HELPFUL-Auren in einem Durchlauf scannen (inkl. auraInstanceIDs)
     local sawSecret = false
+    local sawSecretInstanceID = false
     local totalAuras = 0
+    local currentPlayerAuraIDs = {}
+    local foundReadableAspect = false
+    local foundName = shapeshiftName
+    local foundInstanceID = nil
+
     local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
     if getByIndex then
         for i = 1, 40 do
             local ok, aura = pcall(getByIndex, "player", i, "HELPFUL")
-            if not ok then sawSecret = true; break end
+            if not ok then
+                sawSecret = true
+                sawSecretInstanceID = true
+                break
+            end
             if not aura then break end
             totalAuras = totalAuras + 1
             if IsSecret(aura) then
                 sawSecret = true
+                sawSecretInstanceID = true
             else
+                local instId = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
+                if instId ~= nil then
+                    currentPlayerAuraIDs[instId] = aura
+                else
+                    sawSecretInstanceID = true
+                end
                 local aName = aura.name
                 local aId = aura.spellId
                 if IsAspectNameOrId(aName, aId) then
-                    lastKnownHasAspect = true
+                    foundReadableAspect = true
                     if type(aName) == "string" and not IsSecret(aName) then
-                        lastKnownAspectName = string.lower(aName)
+                        foundName = aName
                     end
-                    return true
-                end
-                if IsSecret(aName) and (aId == nil or IsSecret(aId)) then
+                    if instId ~= nil then
+                        foundInstanceID = instId
+                    end
+                elseif IsSecret(aName) and (aId == nil or IsSecret(aId)) then
                     sawSecret = true
                 end
             end
         end
     elseif UnitBuff then
+        sawSecretInstanceID = true
         for i = 1, 40 do
             local ok, name, _, _, _, _, _, _, _, _, spellId = pcall(UnitBuff, "player", i)
             if not ok then sawSecret = true; break end
             if not name then break end
             totalAuras = totalAuras + 1
             if IsAspectNameOrId(name, spellId) then
-                lastKnownHasAspect = true
+                foundReadableAspect = true
                 if type(name) == "string" and not IsSecret(name) then
-                    lastKnownAspectName = string.lower(name)
+                    foundName = name
                 end
-                return true
-            end
-            if IsSecret(name) and (spellId == nil or IsSecret(spellId)) then
+            elseif IsSecret(name) and (spellId == nil or IsSecret(spellId)) then
                 sawSecret = true
             end
         end
     end
 
-    -- Bei Secret-Values im Kampf letzten bekannten Zustand beibehalten (kein Fehlalarm)
-    if sawSecret then
-        return lastKnownHasAspect
+    -- Direkte Abfrage per Namen / SpellID, falls im Index nicht lesbar
+    if not foundReadableAspect and type(C_UnitAuras) == "table" then
+        if C_UnitAuras.GetAuraDataBySpellName then
+            for _, name in ipairs(ASPECT_NAMES) do
+                local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL")
+                if ok and aura ~= nil then
+                    foundReadableAspect = true
+                    foundName = name
+                    if type(aura) == "table" and not IsSecret(aura) and aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID) then
+                        foundInstanceID = aura.auraInstanceID
+                    end
+                    break
+                end
+            end
+        end
+        if not foundReadableAspect and C_UnitAuras.GetPlayerAuraBySpellID then
+            for id in pairs(ASPECT_SPELL_IDS) do
+                local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
+                if ok and aura ~= nil then
+                    foundReadableAspect = true
+                    if type(aura) == "table" and not IsSecret(aura) and aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID) then
+                        foundInstanceID = aura.auraInstanceID
+                    end
+                    break
+                end
+            end
+        end
     end
 
-    -- Direkt beim Einloggen (Frame 0) können Server-Buffs noch fehlen: nicht fälschlich als fehlend merken
-    local allowEmpty = forceAllowEmpty or (GetTime() >= aspectLoginGraceUntil)
-    if totalAuras == 0 and not allowEmpty then
-        return lastKnownHasAspect
+    local newAuraIDs = {}
+    if hasBaselinePlayerAuraIDs and not sawSecretInstanceID then
+        for id, aura in pairs(currentPlayerAuraIDs) do
+            if lastKnownPlayerAuraIDs[id] == nil then
+                newAuraIDs[#newAuraIDs + 1] = { id = id, aura = aura }
+            end
+        end
+    end
+    lastKnownPlayerAuraIDs = currentPlayerAuraIDs
+    hasBaselinePlayerAuraIDs = (not sawSecretInstanceID)
+
+    -- C) Aspekt-Zustand auflösen
+    -- Fall 1: Lesbarer Aspekt oder aktive Haltungsleiste
+    if shapeshiftActive or foundReadableAspect then
+        lastKnownHasAspect = true
+        if type(foundName) == "string" and foundName ~= "" then
+            lastKnownAspectName = string.lower(foundName)
+        end
+        if foundInstanceID ~= nil then
+            lastKnownAspectInstanceID = foundInstanceID
+        end
+        lastAspectRemovedTime = 0
+        return true
     end
 
-    lastKnownHasAspect = false
-    lastKnownAspectName = nil
-    return false
+    -- Fall 2: Alle Spieler-Buffs lesbar und keiner war ein Aspekt
+    if not sawSecret then
+        local allowEmpty = forceAllowEmpty or (GetTime() >= aspectLoginGraceUntil)
+        if totalAuras == 0 and not allowEmpty then
+            return lastKnownHasAspect
+        end
+        lastKnownHasAspect = false
+        lastKnownAspectName = nil
+        lastKnownAspectInstanceID = nil
+        return false
+    end
+
+    -- Fall 3: Namen im Kampf secret, aber auraInstanceIDs lesbar -> Wegklicken & Wechsel erkennen!
+    if not sawSecretInstanceID then
+        local now = GetTime()
+        if lastKnownAspectInstanceID ~= nil then
+            local stillThere = (currentPlayerAuraIDs[lastKnownAspectInstanceID] ~= nil)
+            if not stillThere and type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByAuraInstanceID then
+                local okI, instAura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, "player", lastKnownAspectInstanceID)
+                if okI and instAura ~= nil then
+                    stillThere = true
+                end
+            end
+            if stillThere then
+                lastKnownHasAspect = true
+                return true
+            end
+
+            -- Bisherige Aspekt-InstanceID ist weg: prüfen, ob im selben Tick ein neuer Aspekt kam
+            local rep = PickAspectCandidate(newAuraIDs, false)
+            if rep then
+                lastKnownAspectInstanceID = rep.id
+                lastKnownHasAspect = true
+                lastAspectRemovedTime = 0
+                return true
+            end
+
+            -- Kein Ersatz -> Aspekt wurde im Kampf weggeklickt / deaktiviert!
+            lastKnownAspectInstanceID = nil
+            lastKnownHasAspect = false
+            lastKnownAspectName = nil
+            lastAspectRemovedTime = now
+            return false
+        else
+            if lastAspectRemovedTime > 0 and (now - lastAspectRemovedTime) <= 0.35 then
+                local rep = PickAspectCandidate(newAuraIDs, false)
+                if rep then
+                    lastKnownAspectInstanceID = rep.id
+                    lastKnownHasAspect = true
+                    lastAspectRemovedTime = 0
+                    return true
+                end
+            end
+            if lastAspectCastTime > 0 and (now - lastAspectCastTime) <= 0.35 then
+                local rep = PickAspectCandidate(newAuraIDs, false)
+                if rep then
+                    lastKnownAspectInstanceID = rep.id
+                    lastKnownHasAspect = true
+                    lastAspectCastTime = 0
+                    return true
+                end
+            end
+            if not lastKnownHasAspect and lastSecretPlayerCastTime > 0 and (now - lastSecretPlayerCastTime) <= 0.30 then
+                local rep = PickAspectCandidate(newAuraIDs, true)
+                if rep then
+                    lastKnownAspectInstanceID = rep.id
+                    lastKnownHasAspect = true
+                    return true
+                end
+            end
+            return lastKnownHasAspect
+        end
+    end
+
+    -- Fall 4: Sowohl Namen als auch InstanceIDs secret -> letzten Zustand beibehalten
+    return lastKnownHasAspect
 end
 
 function NS.IsAspectMissing()
@@ -1475,7 +1646,8 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
         for _, cfg in ipairs(NS.db.buffs or {}) do
             listParts[#listParts + 1] = string.format("%s(%s%s)", tostring(cfg.query), tostring(cfg.source or "any"), cfg.enabled and "" or ",aus")
         end
-        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), (lastKnownHasAspect and "aktiv" or "fehlt"), tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+        local aspectDiag = lastKnownHasAspect and ("aktiv(id=" .. tostring(lastKnownAspectInstanceID or "?") .. ")") or "fehlt"
+        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), aspectDiag, tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
 
         local maxSlots = MAX_TOTEMS or 4
         for slot = 1, maxSlots do
@@ -1504,10 +1676,11 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
                 if not a then break end
                 count = count + 1
                 local nm = IsSecret(a.name) and "(SECRET)" or tostring(a.name)
+                local aid = IsSecret(a.auraInstanceID) and "(SECRET)" or tostring(a.auraInstanceID)
                 local su = IsSecret(a.sourceUnit) and "(SECRET)" or tostring(a.sourceUnit)
                 local fp = IsSecret(a.isFromPlayerOrPlayerPet) and "(SECRET)" or tostring(a.isFromPlayerOrPlayerPet)
                 local rem = IsSecret(a.expirationTime) and "(SECRET)" or string.format("%.1fs", math.max(0, (tonumber(a.expirationTime) or 0) - nowT))
-                NS.Print(string.format("  %s [%s] #%d: %s src=%s mine=%s rem=%s", unit, filter, i, nm, su, fp, rem))
+                NS.Print(string.format("  %s [%s] #%d: %s id=%s src=%s mine=%s rem=%s", unit, filter, i, nm, aid, su, fp, rem))
             end
             if count == 0 and not onlyIfAny then
                 NS.Print(string.format("  %s [%s]: 0 Auren", unit, filter))
@@ -1665,11 +1838,14 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                     if not lastKnownHasAspect then
                         lastKnownHasAspect = true
                         lastKnownAspectName = lowerCast
+                        lastAspectCastTime = GetTime()
                     elseif lowerCast and lastKnownAspectName and lowerCast == lastKnownAspectName then
                         lastKnownHasAspect = false
                         lastKnownAspectName = nil
+                        lastKnownAspectInstanceID = nil
                     else
                         lastKnownHasAspect = true
+                        lastAspectCastTime = GetTime()
                         if lowerCast then lastKnownAspectName = lowerCast end
                     end
                     if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
