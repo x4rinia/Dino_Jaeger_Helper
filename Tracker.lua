@@ -141,6 +141,7 @@ end
 
 function NS.UpdateTracker()
     if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+    if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
     if not trackerFrame or not NS.db then return end
     local db = NS.db
 
@@ -570,248 +571,80 @@ function NS.OnMirrorTimerPause(duration)
 end
 
 -- =========================================================
--- Unterwasser Atem-Timer (an Blizzards BREATH MirrorTimer)
+-- Rote Kampf-Meldung direkt über dem Charakterfenster (leicht pulsierend)
 -- =========================================================
-local breathFrame
-local breathText
-local breathElapsed = 0
-local breathState = nil
+local combatAlertFrame
+local combatAlertText
+local combatPulseTime = 0
 
-local function FindBlizzardBreathBar()
-    if type(MirrorTimerContainer) == "table" then
-        if MirrorTimerContainer.GetActiveTimer then
-            local ok, f = pcall(MirrorTimerContainer.GetActiveTimer, MirrorTimerContainer, "BREATH")
-            if ok and f then
-                return f.StatusBar or f, f
-            end
-        end
-        if type(MirrorTimerContainer.mirrorTimers) == "table" then
-            local fallback
-            for _, f in ipairs(MirrorTimerContainer.mirrorTimers) do
-                if type(f) == "table" and f.timer == "BREATH" then
-                    if f.IsShown and f:IsShown() then
-                        return f.StatusBar or f, f
-                    end
-                    fallback = fallback or f
-                end
-            end
-            if fallback then
-                return fallback.StatusBar or fallback, fallback
-            end
-        end
+local function AnchorCombatAlertFrame()
+    if not combatAlertFrame then return end
+    combatAlertFrame:ClearAllPoints()
+    local nameRegion = PlayerName or (PlayerFrame and PlayerFrame.name)
+    if nameRegion then
+        combatAlertFrame:SetPoint("BOTTOM", nameRegion, "TOP", 0, 6)
+        return
     end
-
-    local numTimers = MIRRORTIMER_NUMTIMERS or 3
-    for i = 1, numTimers do
-        local f = _G["MirrorTimer" .. i]
-        if f and f.timer == "BREATH" then
-            return f.StatusBar or _G["MirrorTimer" .. i .. "StatusBar"] or f, f
-        end
-    end
-    return nil, nil
-end
-
-local function AnchorBreathFrame()
-    if not breathFrame then return end
-    local bar = FindBlizzardBreathBar()
-    breathFrame:ClearAllPoints()
+    local bar = (PlayerFrame
+        and PlayerFrame.PlayerFrameContent
+        and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain
+        and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.HealthBarsContainer)
+        or PlayerFrameHealthBar
     if bar then
-        breathFrame:SetPoint("LEFT", bar, "RIGHT", 8, 0)
+        combatAlertFrame:SetPoint("BOTTOM", bar, "TOP", 0, 20)
+        return
+    end
+    if PlayerFrame then
+        combatAlertFrame:SetPoint("BOTTOM", PlayerFrame, "TOP", 26, -12)
+        return
+    end
+    combatAlertFrame:SetPoint("TOP", UIParent, "TOP", 0, -64)
+end
+
+local function CombatAlertOnUpdate(self, elapsed)
+    combatPulseTime = combatPulseTime + elapsed
+    local wave = 0.5 + 0.5 * math.sin(combatPulseTime * 5.0)
+    self:SetAlpha(0.55 + 0.45 * wave)
+end
+
+function NS.CreateCombatAlert()
+    if combatAlertFrame then return end
+
+    combatAlertFrame = CreateFrame("Frame", "DinoHelperCombatAlertFrame", UIParent)
+    combatAlertFrame:SetSize(160, 28)
+    AnchorCombatAlertFrame()
+    combatAlertFrame:SetFrameStrata("HIGH")
+    combatAlertFrame:EnableMouse(false)
+    combatAlertFrame:Hide()
+
+    combatAlertText = combatAlertFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    if not pcall(combatAlertText.SetFont, combatAlertText, BOLD_FONT, 22, "THICKOUTLINE") then
+        combatAlertText:SetFont(SIMPLE_FONT, 22, "THICKOUTLINE")
+    end
+    combatAlertText:SetPoint("CENTER", combatAlertFrame, "CENTER", 0, 0)
+    combatAlertText:SetJustifyH("CENTER")
+    combatAlertText:SetShadowOffset(1, -1)
+    combatAlertText:SetShadowColor(0, 0, 0, 0.95)
+    combatAlertText:SetTextColor(1.0, 0.22, 0.22)
+    combatAlertText:SetText("Kampf")
+    combatAlertFrame.text = combatAlertText
+end
+
+function NS.UpdateCombatAlert()
+    if not combatAlertFrame or not NS.db then return end
+    local enabled = NS.db.showCombatAlert and true or false
+    local inFight = NS.testMode or (NS.IsPlayerInCombat and NS.IsPlayerInCombat())
+    if enabled and inFight then
+        AnchorCombatAlertFrame()
+        if not combatAlertFrame:IsShown() then
+            combatPulseTime = 0
+            combatAlertFrame:SetAlpha(1.0)
+        end
+        combatAlertFrame:Show()
+        combatAlertFrame:SetScript("OnUpdate", CombatAlertOnUpdate)
     else
-        breathFrame:SetPoint("TOP", UIParent, "TOP", 0, -110)
+        combatAlertFrame:SetScript("OnUpdate", nil)
+        combatAlertFrame:SetAlpha(1.0)
+        combatAlertFrame:Hide()
     end
-end
-
-local function ReadBreathRemainingSeconds()
-    if not breathState or not breathState.active then return nil end
-
-    local ms
-    if GetMirrorTimerProgress then
-        local ok, prog = pcall(GetMirrorTimerProgress, "BREATH")
-        if ok and type(prog) == "number" and not NS.IsSecret(prog) and prog >= 0 then
-            ms = prog
-        end
-    end
-
-    if ms == nil then
-        local val = breathState.value or 0
-        if breathState.paused then
-            ms = val
-        else
-            local elapsed = GetTime() - (breathState.startTime or GetTime())
-            ms = val + elapsed * ((breathState.scale or -1) * 1000)
-        end
-    end
-
-    if ms < 0 then ms = 0 end
-    if breathState.maxValue and breathState.maxValue > 0 and ms > breathState.maxValue then
-        ms = breathState.maxValue
-    end
-
-    if breathState.scale and breathState.scale < 0 then
-        return ms / (1000 * math.abs(breathState.scale))
-    end
-    return ms / 1000
-end
-
-local function RenderBreathText()
-    if not breathFrame or not breathText then return end
-    AnchorBreathFrame()
-    local rem = ReadBreathRemainingSeconds()
-    if rem == nil then
-        breathFrame:Hide()
-        breathFrame:SetScript("OnUpdate", nil)
-        return
-    end
-    local secs = math.max(0, math.ceil(rem))
-    breathText:SetText(tostring(secs))
-    if secs <= 5 then
-        breathText:SetTextColor(1.00, 0.25, 0.25)
-    elseif secs <= 15 then
-        breathText:SetTextColor(1.00, 0.58, 0.15)
-    else
-        breathText:SetTextColor(1.00, 1.00, 1.00)
-    end
-end
-
-local function BreathOnUpdate(_, elapsed)
-    breathElapsed = breathElapsed + elapsed
-    if breathElapsed < 0.1 then return end
-    breathElapsed = 0
-
-    if not NS.db or NS.db.showBreathTimer == false or not breathState or not breathState.active then
-        breathFrame:Hide()
-        breathFrame:SetScript("OnUpdate", nil)
-        return
-    end
-
-    if GetMirrorTimerInfo then
-        local found, sawSecret = false, false
-        local numTimers = MIRRORTIMER_NUMTIMERS or 3
-        for i = 1, numTimers do
-            local ok, timer = pcall(GetMirrorTimerInfo, i)
-            if not ok or NS.IsSecret(timer) then
-                sawSecret = true
-            elseif timer == "BREATH" then
-                found = true
-                break
-            end
-        end
-        if not found and not sawSecret then
-            breathState = nil
-            breathFrame:Hide()
-            breathFrame:SetScript("OnUpdate", nil)
-            return
-        end
-    end
-
-    RenderBreathText()
-end
-
-function NS.CreateBreathTimer()
-    if breathFrame then return end
-
-    breathFrame = CreateFrame("Frame", "DinoHelperBreathTimerFrame", UIParent)
-    breathFrame:SetSize(72, 22)
-    breathFrame:SetFrameStrata("HIGH")
-    breathFrame:EnableMouse(false)
-    breathFrame:Hide()
-
-    breathText = breathFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    if not pcall(breathText.SetFont, breathText, BOLD_FONT, 16, "THICKOUTLINE") then
-        breathText:SetFont(SIMPLE_FONT, 16, "THICKOUTLINE")
-    end
-    breathText:SetPoint("LEFT", breathFrame, "LEFT", 0, 0)
-    breathText:SetJustifyH("LEFT")
-    breathText:SetShadowOffset(1, -1)
-    breathText:SetShadowColor(0, 0, 0, 0.95)
-    breathFrame.text = breathText
-end
-
-function NS.UpdateBreathTimer()
-    if not breathFrame or not NS.db then return end
-    if NS.db.showBreathTimer == false or not breathState or not breathState.active then
-        breathFrame:Hide()
-        breathFrame:SetScript("OnUpdate", nil)
-        return
-    end
-    RenderBreathText()
-    breathFrame:Show()
-    breathElapsed = 0
-    breathFrame:SetScript("OnUpdate", BreathOnUpdate)
-end
-
-function NS.SyncBreathTimer()
-    if not GetMirrorTimerInfo then
-        if NS.UpdateBreathTimer then NS.UpdateBreathTimer() end
-        return
-    end
-    local numTimers = MIRRORTIMER_NUMTIMERS or 3
-    local found, sawSecret = false, false
-    for i = 1, numTimers do
-        local ok, timer, value, maxValue, scale, paused = pcall(GetMirrorTimerInfo, i)
-        if not ok or NS.IsSecret(timer) then
-            sawSecret = true
-        elseif timer == "BREATH" then
-            found = true
-            local v = (not NS.IsSecret(value) and tonumber(value)) or 60000
-            local maxV = (not NS.IsSecret(maxValue) and tonumber(maxValue)) or 60000
-            local rawScale = (not NS.IsSecret(scale) and tonumber(scale)) or nil
-            local sc = (rawScale and rawScale ~= 0) and rawScale or -1
-            local p = (not NS.IsSecret(paused) and (tonumber(paused) or 0) > 0) and true or false
-            breathState = {
-                active = true,
-                value = v,
-                maxValue = maxV,
-                scale = sc,
-                paused = p,
-                startTime = GetTime(),
-            }
-            break
-        end
-    end
-    if not found and not sawSecret then
-        breathState = nil
-    end
-    if NS.UpdateBreathTimer then
-        NS.UpdateBreathTimer()
-    end
-end
-
-function NS.OnMirrorTimerStart(timerName, value, maxValue, scale, paused)
-    if NS.IsSecret(timerName) or timerName ~= "BREATH" then return end
-    local v = (not NS.IsSecret(value) and tonumber(value)) or 60000
-    local maxV = (not NS.IsSecret(maxValue) and tonumber(maxValue)) or 60000
-    local rawScale = (not NS.IsSecret(scale) and tonumber(scale)) or nil
-    local sc = (rawScale and rawScale ~= 0) and rawScale or -1
-    local p = (not NS.IsSecret(paused) and (tonumber(paused) or 0) > 0) and true or false
-    breathState = {
-        active = true,
-        value = v,
-        maxValue = maxV,
-        scale = sc,
-        paused = p,
-        startTime = GetTime(),
-    }
-    NS.UpdateBreathTimer()
-end
-
-function NS.OnMirrorTimerStop(timerName)
-    if NS.IsSecret(timerName) or timerName ~= "BREATH" then return end
-    breathState = nil
-    NS.UpdateBreathTimer()
-end
-
-function NS.OnMirrorTimerPause(duration)
-    if not breathState or not breathState.active then return end
-    if NS.IsSecret(duration) then return end
-    breathState.paused = (tonumber(duration) or 0) > 0
-    if GetMirrorTimerProgress then
-        local ok, prog = pcall(GetMirrorTimerProgress, "BREATH")
-        if ok and type(prog) == "number" and not NS.IsSecret(prog) and prog >= 0 then
-            breathState.value = prog
-            breathState.startTime = GetTime()
-        end
-    end
-    NS.UpdateBreathTimer()
 end

@@ -36,6 +36,7 @@
 - **Klare Anzeige ohne Rahmen:** Schlichter Text mit dicken Countdown-Zahlen (ohne `sek`), optionalen Zauber-Icons und automatischem Ausblenden, sobald nichts aktiv und das Fenster gesperrt ist.
 - **Atem-Timer (Unterwasser):** Zeigt beim Tauchen automatisch die herunterzählende Restzeit dick geschrieben rechts neben Blizzards Atem-Leiste an (im Menü ein-/ausschaltbar; ab `15` orange, ab `5` rot).
 - **Rote Aspekt-Warnung (optional):** Zeigt per Haken im Menü mittig über dem Charakter **„Kein Aspekt aktiv!“** in Rot an (ausgeblendet bei Tod, Reittier oder Flug).
+- **Rote Kampf-Meldung (optional):** Zeigt per Haken im Menü (*„Meldung: Kampf“*) während des Kampfes **„Kampf“** in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es nach Kampfende sofort wieder aus.
 - **Testmodus & Einstellungen:** Schriftgröße (`10`–`36`), Intensität / Transparenz (`10%`–`100%`), Icons an/aus, Fenster sperren/verschieben, Testmodus (`/dh test`) mit echten Zauber-Icons und ein frei verschiebbarer Minimap-Button.
 
 ---

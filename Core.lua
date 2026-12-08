@@ -1,11 +1,18 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.1"
+NS.VERSION = "1.6.2"
 
 NS.DB_VERSION = 3
 NS.MAX_TRACKED_ITEMS = 8
 NS.testMode = false
+NS.inCombat = false
+
+function NS.IsPlayerInCombat()
+    return (NS.inCombat and true or false)
+        or (InCombatLockdown and InCombatLockdown() and true or false)
+        or (UnitAffectingCombat and UnitAffectingCombat("player") and true or false)
+end
 
 -- Quellen-Kategorien für zusätzliche Buffs/Debuffs
 NS.SOURCE_LABELS = {
@@ -58,6 +65,7 @@ NS.DEFAULTS = {
     showIcons = true,
     warnMissingAspect = false, -- rote Warnung in der Bildschirmmitte, wenn kein Aspekt aktiv ist
     showBreathTimer = true,    -- Restzeit in Sekunden an Blizzards Atem-Leiste (Unterwasser) anzeigen
+    showCombatAlert = false,   -- rote Meldung "Kampf" mittig oben über dem Atem-Balken während des Kampfes
     fontSize = 18,
     alpha = 1.0,
     pos = {
@@ -1133,6 +1141,7 @@ end
 function NS.RefreshAll()
     if NS.UpdateTracker then NS.UpdateTracker() end
     if NS.UpdateBreathTimer then NS.UpdateBreathTimer() end
+    if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
     if NS.UpdateMinimapButton then NS.UpdateMinimapButton() end
     if NS.RefreshOptions then NS.RefreshOptions() end
 end
@@ -1230,7 +1239,7 @@ SlashCmdList["DINOHELPER"] = function(msg)
         for _, cfg in ipairs(NS.db.buffs or {}) do
             listParts[#listParts + 1] = string.format("%s(%s%s)", tostring(cfg.query), tostring(cfg.source or "any"), cfg.enabled and "" or ",aus")
         end
-        NS.Print(string.format("Debug v%s | Kampf=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+        NS.Print(string.format("Debug v%s | Kampf=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
 
         local maxSlots = MAX_TOTEMS or 4
         for slot = 1, maxSlots do
@@ -1354,9 +1363,12 @@ local function TryInitialize()
     end
     SafeStep("Tracker", NS.CreateTracker)
     SafeStep("Atem-Timer", NS.CreateBreathTimer)
+    SafeStep("Kampf-Meldung", NS.CreateCombatAlert)
     SafeStep("Menü", NS.CreateOptions)
     SafeStep("Minimap-Button", NS.CreateMinimapButton)
     SafeStep("Zauber-Cache", NoteWatchedSpellIDs)
+    NS.inCombat = (InCombatLockdown and InCombatLockdown() and true or false)
+        or (UnitAffectingCombat and UnitAffectingCombat("player") and true or false)
     SafeStep("Aktualisierung", NS.RefreshAll)
     SafeStep("Atem-Sync", NS.SyncBreathTimer)
     return true
@@ -1495,17 +1507,28 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             TryInitialize()
         end
         if NS.db then
+            NS.inCombat = (InCombatLockdown and InCombatLockdown() and true or false)
+                or (UnitAffectingCombat and UnitAffectingCombat("player") and true or false)
             NoteWatchedSpellIDs()
             if NS.UpdateMinimapButton then NS.UpdateMinimapButton() end
             if NS.UpdateTracker then NS.UpdateTracker() end
+            if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
             if NS.SyncBreathTimer then NS.SyncBreathTimer() end
         end
     elseif event == "PLAYER_REGEN_DISABLED" then
+        NS.inCombat = true
         NoteWatchedSpellIDs()
+        if NS.db and NS.UpdateCombatAlert then
+            NS.UpdateCombatAlert()
+        end
         if NS.db and NS.UpdateTracker then
             NS.UpdateTracker()
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        NS.inCombat = false
+        if NS.db and NS.UpdateCombatAlert then
+            NS.UpdateCombatAlert()
+        end
         if NS.db and NS.UpdateTracker then
             NS.UpdateTracker()
         end

@@ -4,7 +4,7 @@ local BACKDROP = BackdropTemplateMixin and "BackdropTemplate" or nil
 
 local optionsFrame
 local minimapBtn
-local chkLocked, chkShowIcons, chkShowMinimap, chkWarnAspect, chkBreathTimer
+local chkLocked, chkShowIcons, chkShowMinimap, chkWarnAspect, chkBreathTimer, chkCombatAlert
 local btnTestMode
 local fontSizeValueText, alphaValueText, alphaSlider
 local addInput
@@ -29,10 +29,27 @@ local function ApplyPanelBackdrop(frame, bgR, bgG, bgB, bgA, bdR, bdG, bdB, bdA)
     frame:SetBackdropBorderColor(bdR, bdG, bdB, bdA)
 end
 
-local function CreateCheckbox(parent, label, x, y, onClick)
+local function AttachTooltip(widget, title, desc)
+    if not widget then return end
+    widget:HookScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(title or "", 0.2, 0.82, 0.48)
+        if desc and desc ~= "" then
+            GameTooltip:AddLine(desc, 0.92, 0.92, 0.92, true)
+        end
+        GameTooltip:Show()
+    end)
+    widget:HookScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+end
+
+local function CreateCheckbox(parent, label, x, y, onClick, tooltipDesc)
     local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     cb:SetSize(22, 22)
     cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    cb:SetHitRectInsets(0, -145, 0, 0)
 
     local txt = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     txt:SetPoint("LEFT", cb, "RIGHT", 4, 0)
@@ -42,6 +59,9 @@ local function CreateCheckbox(parent, label, x, y, onClick)
     cb:SetScript("OnClick", function(self)
         onClick(self:GetChecked() and true or false)
     end)
+    if tooltipDesc and tooltipDesc ~= "" then
+        AttachTooltip(cb, label, tooltipDesc)
+    end
     return cb
 end
 
@@ -219,6 +239,7 @@ local function RefreshTrackedBuffList()
             local cb = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
             cb:SetSize(20, 20)
             cb:SetPoint("LEFT", row, "LEFT", 4, 0)
+            AttachTooltip(cb, "Aktivieren / Deaktivieren", "Schaltet diesen Effekt vorübergehend ein oder aus, ohne ihn aus der Liste zu löschen.")
             row.cb = cb
 
             local nameTxt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -231,6 +252,7 @@ local function RefreshTrackedBuffList()
             local delBtn = CreateFlatButton(row, "X", 20, 18, function() end)
             delBtn:SetPoint("RIGHT", row, "RIGHT", -4, 0)
             delBtn.label:SetTextColor(1, 0.48, 0.45)
+            AttachTooltip(delBtn, "Eintrag entfernen", "Entfernt diesen Effekt aus deiner Überwachungsliste.")
             row.delBtn = delBtn
 
             buffRowPool[i] = row
@@ -360,6 +382,7 @@ function NS.RefreshOptions()
     chkShowMinimap:SetChecked(not (db.minimap and db.minimap.hide))
     chkWarnAspect:SetChecked(db.warnMissingAspect and true or false)
     chkBreathTimer:SetChecked(db.showBreathTimer ~= false)
+    chkCombatAlert:SetChecked(db.showCombatAlert and true or false)
 
     if btnTestMode then
         SetButtonSelected(btnTestMode, NS.testMode)
@@ -441,19 +464,19 @@ function NS.CreateOptions()
     chkLocked = CreateCheckbox(sec1, "Fenster sperren (Lock)", 8, -26, function(val)
         NS.db.locked = val
         NS.UpdateTracker()
-    end)
+    end, "Sperrt das Tracker-Fenster gegen versehentliches Verschieben. Ist nichts aktiv, bleibt es komplett unsichtbar. Entsperrt kannst du es frei mit der Maus ziehen.")
     chkShowIcons = CreateCheckbox(sec1, "Icons anzeigen", 190, -26, function(val)
         NS.db.showIcons = val
         NS.UpdateTracker()
-    end)
+    end, "Zeigt das passende Zauber-Icon links neben jedem aktiven Effekt an.")
     chkShowMinimap = CreateCheckbox(sec1, "Minimap-Button anzeigen", 8, -50, function(val)
         NS.db.minimap.hide = not val
         NS.UpdateMinimapButton()
-    end)
+    end, "Blendet den Falken-Button an der Minimap ein oder aus. Das Menü bleibt jederzeit über /dh erreichbar.")
     chkWarnAspect = CreateCheckbox(sec1, "Warnung: Aspekt fehlt", 190, -50, function(val)
         NS.db.warnMissingAspect = val
         NS.UpdateAspectWarning()
-    end)
+    end, "Zeigt eine rote Warnung 'Kein Aspekt aktiv!' mittig über deinem Charakter an, solange kein Aspekt aktiv ist (ausgeblendet bei Tod, Reittier oder Flug).")
     chkBreathTimer = CreateCheckbox(sec1, "Atem-Timer (Unterwasser)", 8, -74, function(val)
         NS.db.showBreathTimer = val
         if val and NS.SyncBreathTimer then
@@ -461,7 +484,13 @@ function NS.CreateOptions()
         elseif NS.UpdateBreathTimer then
             NS.UpdateBreathTimer()
         end
-    end)
+    end, "Zeigt beim Tauchen automatisch die verbleibende Atemzeit in dicker Schrift rechts neben Blizzards Atem-Leiste an (ab 15 orange, ab 5 rot).")
+    chkCombatAlert = CreateCheckbox(sec1, "Meldung: Kampf", 190, -74, function(val)
+        NS.db.showCombatAlert = val
+        if NS.UpdateCombatAlert then
+            NS.UpdateCombatAlert()
+        end
+    end, "Zeigt während des Kampfes 'Kampf' in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es bei Kampfende sofort wieder aus.")
 
     -- Schriftgröße
     local fontLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -473,6 +502,7 @@ function NS.CreateOptions()
         NS.RefreshAll()
     end)
     btnFontMinus:SetPoint("LEFT", fontLabel, "RIGHT", 6, 0)
+    AttachTooltip(btnFontMinus, "Schriftgröße verringern", "Verkleinert die Schrift der überwachten Effekte (10 bis 36).")
 
     fontSizeValueText = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     fontSizeValueText:SetPoint("LEFT", btnFontMinus, "RIGHT", 4, 0)
@@ -484,6 +514,7 @@ function NS.CreateOptions()
         NS.RefreshAll()
     end)
     btnFontPlus:SetPoint("LEFT", fontSizeValueText, "RIGHT", 4, 0)
+    AttachTooltip(btnFontPlus, "Schriftgröße vergrößern", "Vergrößert die Schrift der überwachten Effekte (10 bis 36).")
 
     -- Intensität / Transparenz Slider (10% - 100%)
     local alphaLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -518,6 +549,7 @@ function NS.CreateOptions()
         alphaValueText:SetText(string.format("%d%%", pct))
         NS.UpdateTracker()
     end)
+    AttachTooltip(alphaSlider, "Intensität / Transparenz", "Stellt die Deckkraft des Tracker-Fensters von 10% bis 100% ein.")
 
     -- Testmodus & Position zurücksetzen
     btnTestMode = CreateFlatButton(sec1, "Testmodus: Aus", 122, 18, function()
@@ -525,11 +557,13 @@ function NS.CreateOptions()
         NS.RefreshAll()
     end)
     btnTestMode:SetPoint("BOTTOMLEFT", sec1, "BOTTOMLEFT", 10, 8)
+    AttachTooltip(btnTestMode, "Testmodus", "Zeigt eine Vorschau deiner überwachten Effekte sowie aktiver Warnungen sofort an – auch wenn das Fenster gesperrt und gerade nichts aktiv ist.")
 
     local btnResetPos = CreateFlatButton(sec1, "Position zurücksetzen", 142, 18, function()
         NS.ResetPosition()
     end)
     btnResetPos:SetPoint("BOTTOMRIGHT", sec1, "BOTTOMRIGHT", -10, 8)
+    AttachTooltip(btnResetPos, "Position zurücksetzen", "Setzt das Tracker-Fenster auf die Standardposition neben deinem Charakter zurück.")
 
     -- Bereich 2: Zusätzliche Buffs & Debuffs (Spieler, Begleiter, Gegner/Fallen)
     local sec2 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
@@ -544,10 +578,10 @@ function NS.CreateOptions()
 
     -- Quellen-Auswahl: Alle / Spieler / Begleiter / Gegner
     local srcOrder = {
-        { key = "any",    label = "Alle",      w = 64 },
-        { key = "player", label = "Spieler",   w = 78 },
-        { key = "pet",    label = "Begleiter", w = 88 },
-        { key = "target", label = "Gegner",    w = 78 },
+        { key = "any",    label = "Alle",      w = 64, title = "Quelle: Alle",      desc = "Sucht den Effekt auf Spieler, Begleiter, Beschwörungen und dem aktuellen Ziel." },
+        { key = "player", label = "Spieler",   w = 78, title = "Quelle: Spieler",   desc = "Überwacht eigene Buffs oder Debuffs auf dir selbst (z. B. Schnellfeuer, Abschreckung) in Hellblau." },
+        { key = "pet",    label = "Begleiter", w = 88, title = "Quelle: Begleiter", desc = "Überwacht Effekte auf deinem Begleiter (z. B. Tier heilen, Zorn des Wildtiers) in Hellblau." },
+        { key = "target", label = "Gegner",    w = 78, title = "Quelle: Gegner",    desc = "Überwacht eigene Stiche/Debuffs am aktuell anvisierten Ziel (z. B. Schlangenbiss) in Orange." },
     }
     wipe(sourceButtons)
     local sx = 10
@@ -560,6 +594,7 @@ function NS.CreateOptions()
             NS.RefreshActiveBuffButtons()
         end)
         sb:SetPoint("TOPLEFT", sec2, "TOPLEFT", sx, -26)
+        AttachTooltip(sb, s.title, s.desc)
         sourceButtons[s.key] = sb
         SetButtonSelected(sb, s.key == selectedSource)
         sx = sx + s.w + 6
@@ -569,6 +604,7 @@ function NS.CreateOptions()
     addInput:SetSize(244, 22)
     addInput:SetPoint("TOPLEFT", sec2, "TOPLEFT", 14, -50)
     addInput:SetAutoFocus(false)
+    AttachTooltip(addInput, "Effekt eingeben", "Gib einen Buff-/Debuff-Namen (oder ein Teilwort / eine Zauber-ID) ein und drücke Enter oder klicke auf 'Hinzufügen'.")
     addInput:SetScript("OnEnterPressed", function(self)
         local ok, info = NS.AddTrackedBuff(self:GetText(), selectedSource)
         if ok then
@@ -592,6 +628,7 @@ function NS.CreateOptions()
         addInput:ClearFocus()
     end)
     btnAdd:SetPoint("LEFT", addInput, "RIGHT", 8, 0)
+    AttachTooltip(btnAdd, "Effekt hinzufügen", "Fügt den eingegebenen Namen oder die Zauber-ID mit der gewählten Quelle oben zur Liste hinzu (max. 8 Einträge).")
 
     local scrollFrame = CreateFrame("ScrollFrame", "DinoHelperBuffScrollFrame", sec2, "UIPanelScrollFrameTemplate")
     scrollFrame:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -78)
@@ -624,8 +661,10 @@ function NS.CreateOptions()
 
     local btnModeActive = CreateFlatButton(sec3, "Gerade aktiv", 86, 18, function() SetQuickMode("active") end)
     btnModeActive:SetPoint("TOPRIGHT", sec3, "TOPRIGHT", -8, -5)
+    AttachTooltip(btnModeActive, "Gerade aktiv", "Zeigt alle aktuell aktiven Buffs und Debuffs (passend zur gewählten Quelle oben) zum schnellen Übernehmen.")
     local btnModeClass = CreateFlatButton(sec3, "Jäger-Liste", 86, 18, function() SetQuickMode("class") end)
     btnModeClass:SetPoint("RIGHT", btnModeActive, "LEFT", -4, 0)
+    AttachTooltip(btnModeClass, "Jäger-Liste", "Zeigt typische Jäger-Fähigkeiten (Falken, Buffs, Begleiter, Stiche) zum Hinzufügen per 1-Klick.")
     quickModeButtons.class = btnModeClass
     quickModeButtons.active = btnModeActive
     SetButtonSelected(btnModeClass, true)
@@ -649,6 +688,7 @@ function NS.CreateOptions()
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine(self.fullName, 1, 1, 1)
             GameTooltip:AddLine("Quelle: " .. (NS.SOURCE_LABELS[self.srcKey or "any"] or "Alle"), 0.7, 0.7, 0.7)
+            GameTooltip:AddLine("Klicken zum Hinzufügen", 0.2, 0.82, 0.48)
             GameTooltip:Show()
         end)
         qb:HookScript("OnLeave", function()
