@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.6"
+NS.VERSION = "1.6.7"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -210,11 +210,59 @@ function NS.FindHunterPreset(query)
     return nil
 end
 
--- Merkt sich außerhalb des Kampfes Spell-IDs der überwachten Effekte & Falken,
+-- Bekannte Jäger-Aspekte (Deutsch & Englisch) sowie klassische/Forever Spell-IDs
+local ASPECT_NAMES = {
+    "Aspekt des Falken",
+    "Aspekt des Affen",
+    "Aspekt des Geparden",
+    "Aspekt des Rudels",
+    "Aspekt des Wildtiers",
+    "Aspekt der Wildnis",
+    "Aspekt der Viper",
+    "Aspekt des Drachenfalken",
+    "Aspekt des Fuchses",
+    "Aspekt der Schildkröte",
+    "Aspect of the Hawk",
+    "Aspect of the Monkey",
+    "Aspect of the Cheetah",
+    "Aspect of the Pack",
+    "Aspect of the Beast",
+    "Aspect of the Wild",
+    "Aspect of the Viper",
+    "Aspect of the Dragonhawk",
+    "Aspect of the Fox",
+    "Aspect of the Turtle",
+}
+
+local ASPECT_SPELL_IDS = {
+    [13165] = true, [14318] = true, [14319] = true, [14320] = true, [14321] = true, [14322] = true, [25296] = true, -- Falke
+    [13163] = true, -- Affe
+    [5118]  = true, -- Gepard
+    [13159] = true, -- Rudel
+    [13161] = true, -- Wildtier
+    [20043] = true, [20190] = true, -- Wildnis
+    [34074] = true, -- Viper
+    [61846] = true, [61847] = true, -- Drachenfalke
+}
+
+local function IsAspectNameOrId(name, spellId)
+    if spellId ~= nil and not IsSecret(spellId) and ASPECT_SPELL_IDS[spellId] then
+        return true
+    end
+    if type(name) == "string" and not IsSecret(name) then
+        local lower = string.lower(name)
+        if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Merkt sich außerhalb des Kampfes Spell-IDs der überwachten Effekte, Falken & Aspekte,
 -- damit sie im Kampf auch dann erkannt werden, wenn C_Spell.GetSpellName secret ist.
 local function NoteWatchedSpellIDs()
     if InCombatLockdown and InCombatLockdown() then return end
-    local function LearnQuery(q)
+    local function LearnQuery(q, isAspect)
         if not q or q == "" then return end
         local key = tonumber(q) or q
         if C_Spell and C_Spell.GetSpellInfo then
@@ -222,25 +270,34 @@ local function NoteWatchedSpellIDs()
             if ok and type(info) == "table" and not IsSecret(info.spellID, info.name, info.iconID) then
                 if info.spellID and info.name then
                     NoteSpellMeta(info.name, info.iconID, nil, info.spellID)
+                    if isAspect and type(info.spellID) == "number" then
+                        ASPECT_SPELL_IDS[info.spellID] = true
+                    end
                 end
             end
         elseif GetSpellInfo then
             local ok, n, _, icon, _, _, _, id = pcall(GetSpellInfo, key)
             if ok and n and id and not IsSecret(n, icon, id) then
                 NoteSpellMeta(n, icon, nil, id)
+                if isAspect and type(id) == "number" then
+                    ASPECT_SPELL_IDS[id] = true
+                end
             end
         end
     end
 
-    LearnQuery("Falke beschwören")
+    LearnQuery("Falke beschwören", false)
+    for _, aspectName in ipairs(ASPECT_NAMES) do
+        LearnQuery(aspectName, true)
+    end
     if NS.db and NS.db.buffs then
         for _, cfg in ipairs(NS.db.buffs) do
             if cfg.query then
-                LearnQuery(cfg.query)
+                LearnQuery(cfg.query, false)
                 local p = NS.FindHunterPreset(cfg.query)
                 if p and p.aliases then
                     for _, alias in ipairs(p.aliases) do
-                        LearnQuery(alias)
+                        LearnQuery(alias, false)
                     end
                 end
             end
@@ -741,56 +798,144 @@ local function MatchesEntry(aura, query)
 end
 
 -- Prüft, ob der Spieler aktuell irgendeinen Aspekt-Buff aktiv hat
+local enteredWorld = false
 local lastKnownHasAspect = true
+local lastKnownAspectName = nil
+local aspectLoginGraceUntil = 0
 
-function NS.IsAspectMissing()
-    if not NS.db or not NS.db.warnMissingAspect then return false end
-    if NS.testMode then return true end
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
-    if IsMounted and IsMounted() then return false end
-    if UnitOnTaxi and UnitOnTaxi("player") then return false end
+local function SyncAspectState(forceAllowEmpty)
+    if not enteredWorld then
+        return lastKnownHasAspect
+    end
 
+    -- 1) Haltungs-/Aspekt-Leiste prüfen (funktioniert oft auch dann, wenn Auren secret sind)
+    if GetNumShapeshiftForms and GetShapeshiftFormInfo then
+        local okN, numForms = pcall(GetNumShapeshiftForms)
+        if okN and type(numForms) == "number" and not IsSecret(numForms) and numForms > 0 then
+            for i = 1, numForms do
+                local okF, _, active, _, spellId = pcall(GetShapeshiftFormInfo, i)
+                if okF and not IsSecret(active) and active == true then
+                    local sName = nil
+                    if spellId ~= nil and not IsSecret(spellId) then
+                        sName = castIdToName[spellId]
+                        if not sName and C_Spell and C_Spell.GetSpellName then
+                            local okS, n = pcall(C_Spell.GetSpellName, spellId)
+                            if okS and not IsSecret(n) and type(n) == "string" then sName = n end
+                        elseif not sName and GetSpellInfo then
+                            local okS, n = pcall(GetSpellInfo, spellId)
+                            if okS and not IsSecret(n) and type(n) == "string" then sName = n end
+                        end
+                    end
+                    if IsAspectNameOrId(sName, spellId) or spellId == nil or IsSecret(spellId) then
+                        lastKnownHasAspect = true
+                        if type(sName) == "string" and sName ~= "" then
+                            lastKnownAspectName = string.lower(sName)
+                        end
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Direkte Abfrage per Aspekt-Namen (auch bei gekürzten/verschleierten Listen zuverlässig)
+    if type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataBySpellName then
+        for _, name in ipairs(ASPECT_NAMES) do
+            local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL")
+            if ok and aura ~= nil then
+                lastKnownHasAspect = true
+                lastKnownAspectName = string.lower(name)
+                return true
+            end
+        end
+    end
+
+    -- 3) Direkte Abfrage per bekannter/gelernter Aspekt-SpellID
+    if type(C_UnitAuras) == "table" and C_UnitAuras.GetPlayerAuraBySpellID then
+        for id in pairs(ASPECT_SPELL_IDS) do
+            local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
+            if ok and aura ~= nil then
+                lastKnownHasAspect = true
+                return true
+            end
+        end
+    end
+
+    -- 4) Vollständiger Buff-Scan auf "player"
     local sawSecret = false
+    local totalAuras = 0
     local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
     if getByIndex then
         for i = 1, 40 do
             local ok, aura = pcall(getByIndex, "player", i, "HELPFUL")
             if not ok then sawSecret = true; break end
             if not aura then break end
-            if IsSecret(aura.name) then
+            totalAuras = totalAuras + 1
+            if IsSecret(aura) then
                 sawSecret = true
-            elseif type(aura.name) == "string" then
-                local lower = string.lower(aura.name)
-                if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
+            else
+                local aName = aura.name
+                local aId = aura.spellId
+                if IsAspectNameOrId(aName, aId) then
                     lastKnownHasAspect = true
-                    return false
+                    if type(aName) == "string" and not IsSecret(aName) then
+                        lastKnownAspectName = string.lower(aName)
+                    end
+                    return true
+                end
+                if IsSecret(aName) and (aId == nil or IsSecret(aId)) then
+                    sawSecret = true
                 end
             end
         end
     elseif UnitBuff then
         for i = 1, 40 do
-            local ok, name = pcall(UnitBuff, "player", i)
+            local ok, name, _, _, _, _, _, _, _, _, spellId = pcall(UnitBuff, "player", i)
             if not ok then sawSecret = true; break end
             if not name then break end
-            if IsSecret(name) then
-                sawSecret = true
-            elseif type(name) == "string" then
-                local lower = string.lower(name)
-                if lower:find("aspekt", 1, true) or lower:find("aspect", 1, true) then
-                    lastKnownHasAspect = true
-                    return false
+            totalAuras = totalAuras + 1
+            if IsAspectNameOrId(name, spellId) then
+                lastKnownHasAspect = true
+                if type(name) == "string" and not IsSecret(name) then
+                    lastKnownAspectName = string.lower(name)
                 end
+                return true
+            end
+            if IsSecret(name) and (spellId == nil or IsSecret(spellId)) then
+                sawSecret = true
             end
         end
     end
 
     -- Bei Secret-Values im Kampf letzten bekannten Zustand beibehalten (kein Fehlalarm)
     if sawSecret then
-        return not lastKnownHasAspect
+        return lastKnownHasAspect
+    end
+
+    -- Direkt beim Einloggen (Frame 0) können Server-Buffs noch fehlen: nicht fälschlich als fehlend merken
+    local allowEmpty = forceAllowEmpty or (GetTime() >= aspectLoginGraceUntil)
+    if totalAuras == 0 and not allowEmpty then
+        return lastKnownHasAspect
     end
 
     lastKnownHasAspect = false
-    return true
+    lastKnownAspectName = nil
+    return false
+end
+
+function NS.IsAspectMissing()
+    if not NS.db or not NS.db.warnMissingAspect then return false end
+    if NS.testMode then return true end
+    if not enteredWorld then return false end
+
+    -- Aspekt-Status auch bei Reittier/Tod/Flug aktuell halten, damit nach dem Abmounten kein falscher Zustand bleibt
+    local hasAspect = SyncAspectState(false)
+
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
+    if IsMounted and IsMounted() then return false end
+    if UnitOnTaxi and UnitOnTaxi("player") then return false end
+
+    return not hasAspect
 end
 
 -- Prüft, ob ein konfigurierter Eintrag das Beschwören der Falken steuert
@@ -1330,7 +1475,7 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
         for _, cfg in ipairs(NS.db.buffs or {}) do
             listParts[#listParts + 1] = string.format("%s(%s%s)", tostring(cfg.query), tostring(cfg.source or "any"), cfg.enabled and "" or ",aus")
         end
-        NS.Print(string.format("Debug v%s | Kampf=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), (lastKnownHasAspect and "aktiv" or "fehlt"), tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
 
         local maxSlots = MAX_TOTEMS or 4
         for slot = 1, maxSlots do
@@ -1425,6 +1570,10 @@ SafeRegister("UNIT_HEALTH")
 SafeRegister("UNIT_PET")
 SafeRegister("PLAYER_REGEN_DISABLED")
 SafeRegister("PLAYER_REGEN_ENABLED")
+SafeRegister("UPDATE_SHAPESHIFT_FORM")
+SafeRegister("PLAYER_ALIVE")
+SafeRegister("PLAYER_UNGHOST")
+SafeRegister("PLAYER_MOUNT_DISPLAY_CHANGED")
 SafeRegister("MIRROR_TIMER_START")
 SafeRegister("MIRROR_TIMER_STOP")
 SafeRegister("MIRROR_TIMER_PAUSE")
@@ -1510,6 +1659,24 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                 lastCastHawkTime = GetTime()
                 RecordSummonedHawk(nil, icon)
                 if NS.UpdateTracker then NS.UpdateTracker() end
+            elseif IsAspectNameOrId(spellName, spellId) then
+                if InCombatLockdown and InCombatLockdown() then
+                    local lowerCast = (type(spellName) == "string" and not IsSecret(spellName)) and string.lower(spellName) or nil
+                    if not lastKnownHasAspect then
+                        lastKnownHasAspect = true
+                        lastKnownAspectName = lowerCast
+                    elseif lowerCast and lastKnownAspectName and lowerCast == lastKnownAspectName then
+                        lastKnownHasAspect = false
+                        lastKnownAspectName = nil
+                    else
+                        lastKnownHasAspect = true
+                        if lowerCast then lastKnownAspectName = lowerCast end
+                    end
+                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                else
+                    SyncAspectState(true)
+                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                end
             elseif spellName and NS.db.buffs then
                 local icon
                 if spellId then
@@ -1559,14 +1726,21 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         end
     elseif event == "UNIT_AURA" then
         if not NS.db then return end
-        if arg1 == "player" and NS.db.warnMissingAspect and NS.UpdateAspectWarning then
-            NS.UpdateAspectWarning()
+        if arg1 == "player" then
+            SyncAspectState(false)
+            if NS.db.warnMissingAspect and NS.UpdateAspectWarning then
+                NS.UpdateAspectWarning()
+            end
         end
         if NS.HasEnabledCustomBuffs() then
             if arg1 == "player" or arg1 == "pet" or arg1 == "target" then
                 if NS.UpdateTracker then NS.UpdateTracker() end
             end
         end
+    elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" or event == "PLAYER_MOUNT_DISPLAY_CHANGED" then
+        if not NS.db then return end
+        SyncAspectState(false)
+        if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
     elseif event == "PLAYER_TARGET_CHANGED" then
         combatTargetCasts["__target__"] = nil
         if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
@@ -1588,6 +1762,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             NS.UpdateTracker()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        enteredWorld = true
         if not initialized then
             TryInitialize()
         end
@@ -1595,6 +1770,22 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             NS.inCombat = (InCombatLockdown and InCombatLockdown() and true or false)
                 or (UnitAffectingCombat and UnitAffectingCombat("player") and true or false)
             NoteWatchedSpellIDs()
+            if C_Timer and C_Timer.After then
+                aspectLoginGraceUntil = GetTime() + 1.5
+                C_Timer.After(0.5, function()
+                    if not NS.db then return end
+                    SyncAspectState(false)
+                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                end)
+                C_Timer.After(2.0, function()
+                    if not NS.db then return end
+                    SyncAspectState(true)
+                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                end)
+            else
+                aspectLoginGraceUntil = 0
+            end
+            SyncAspectState(false)
             if NS.UpdateMinimapButton then NS.UpdateMinimapButton() end
             if NS.UpdateTracker then NS.UpdateTracker() end
             if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
@@ -1611,6 +1802,9 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         NS.inCombat = false
+        if NS.db then
+            SyncAspectState(true)
+        end
         if NS.db and NS.UpdateCombatAlert then
             NS.UpdateCombatAlert()
         end
