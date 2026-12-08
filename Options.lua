@@ -10,6 +10,9 @@ local fontSizeValueText, alphaValueText, alphaSlider
 local sec2Title
 local buffListContent
 local buffRowPool = {}
+local presetListContent
+local specFilterButtons = {}
+local selectedSpecFilter = "all"
 local quickAddButtons = {}
 local quickAddEmptyText
 
@@ -274,8 +277,8 @@ local function RefreshTrackedBuffList()
 
     if sec2Title then
         local count = #(NS.db.buffs or {})
-        sec2Title:SetText(string.format("|cff33d17aÜberwachte Effekte (%d/%d)|r |cff8899aa(Buffs, Begleiter, Stiche)|r",
-            count, NS.MAX_TRACKED_ITEMS or 8))
+        sec2Title:SetText(string.format("|cff33d17aÜberwachte Effekte (%d/%d)|r |cff8899aa(Buffs, Begleiter, Ziel)|r",
+            count, NS.MAX_TRACKED_ITEMS or 10))
     end
 
     buffListContent:SetHeight(math.max(1, #list * (rowHeight + 2)))
@@ -306,20 +309,61 @@ local SOURCE_COLORS = {
     any    = "|cffdddddd",
 }
 
-local function FillQuickButton(btn, name, src)
-    local col = SOURCE_COLORS[src] or SOURCE_COLORS.any
-    btn.label:SetText(col .. "+ " .. ShortenUTF8(name, 15) .. "|r")
-    btn.fullName = name
-    btn.srcKey = src
+local function GetOrCreateQuickAddButton(index)
+    if quickAddButtons[index] then return quickAddButtons[index] end
+    local col = (index - 1) % 3
+    local row = math.floor((index - 1) / 3)
+    local qb = CreateFlatButton(presetListContent, "", 113, 20, function() end)
+    qb:SetPoint("TOPLEFT", presetListContent, "TOPLEFT", col * 117, -(row * 22))
+    qb:HookScript("OnEnter", function(self)
+        if not GameTooltip or not self.fullName then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(self.fullName, 1, 1, 1)
+        local specLabel = (NS.SPEC_LABELS and NS.SPEC_LABELS[self.specKey or "basis"]) or "Basis"
+        local srcLabel = (NS.SOURCE_LABELS and NS.SOURCE_LABELS[self.srcKey or "any"]) or "Alle"
+        GameTooltip:AddLine("Specc: " .. specLabel .. "  •  Quelle: " .. srcLabel, 0.7, 0.82, 0.9)
+        if self.presetDesc and self.presetDesc ~= "" then
+            GameTooltip:AddLine(self.presetDesc, 0.92, 0.92, 0.92, true)
+        end
+        GameTooltip:AddLine("Klicken zum Hinzufügen", 0.2, 0.82, 0.48)
+        GameTooltip:Show()
+    end)
+    qb:HookScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    qb:Hide()
+    quickAddButtons[index] = qb
+    return qb
+end
+
+local function FillQuickButton(btn, preset)
+    local col = SOURCE_COLORS[preset.src] or SOURCE_COLORS.any
+    btn.label:SetText(col .. "+ " .. ShortenUTF8(preset.q, 14) .. "|r")
+    btn.fullName = preset.q
+    btn.srcKey = preset.src
+    btn.specKey = preset.spec
+    btn.presetDesc = preset.desc
     btn:SetScript("OnClick", function()
-        local ok, info = NS.AddTrackedBuff(name, src)
+        local ok, info = NS.AddTrackedBuff(preset.q, preset.src)
         if not ok and info then NS.Print(info) end
     end)
     btn:Show()
 end
 
+function NS.SetPresetSpecFilter(specKey)
+    selectedSpecFilter = specKey or "all"
+    for _, fBtn in ipairs(specFilterButtons) do
+        SetButtonSelected(fBtn, fBtn.specKey == selectedSpecFilter)
+    end
+    NS.RefreshActiveBuffButtons()
+end
+
 function NS.RefreshActiveBuffButtons()
-    if not optionsFrame or not optionsFrame:IsShown() or not NS.db then return end
+    if not optionsFrame or not optionsFrame:IsShown() or not NS.db or not presetListContent then return end
+
+    for _, fBtn in ipairs(specFilterButtons) do
+        SetButtonSelected(fBtn, fBtn.specKey == selectedSpecFilter)
+    end
 
     for _, btn in ipairs(quickAddButtons) do
         btn:Hide()
@@ -334,16 +378,23 @@ function NS.RefreshActiveBuffButtons()
 
     local shown = 0
     for _, p in ipairs(NS.GetClassPresets()) do
-        if not trackedLower[string.lower(p.q)] then
+        local matchesSpec = (selectedSpecFilter == "all") or (p.spec == selectedSpecFilter)
+        if matchesSpec and not trackedLower[string.lower(p.q)] then
             shown = shown + 1
-            if shown <= #quickAddButtons then
-                FillQuickButton(quickAddButtons[shown], p.q, p.src)
-            end
+            local qb = GetOrCreateQuickAddButton(shown)
+            FillQuickButton(qb, p)
         end
     end
-    quickAddEmptyText:SetText("Alle Einträge aus der Jäger-Liste sind bereits aktiv.")
+
+    local rows = math.max(1, math.ceil(shown / 3))
+    presetListContent:SetHeight(rows * 22)
 
     if shown == 0 then
+        if selectedSpecFilter == "all" then
+            quickAddEmptyText:SetText("Alle Einträge aus der Jäger-Liste sind bereits aktiv.")
+        else
+            quickAddEmptyText:SetText("Alle Einträge dieses Speccs sind bereits aktiv.")
+        end
         quickAddEmptyText:Show()
     else
         quickAddEmptyText:Hide()
@@ -386,8 +437,8 @@ function NS.ToggleOptions()
     if optionsFrame:IsShown() then
         optionsFrame:Hide()
     else
-        NS.RefreshOptions()
         optionsFrame:Show()
+        NS.RefreshOptions()
     end
 end
 
@@ -395,7 +446,7 @@ function NS.CreateOptions()
     if optionsFrame then return end
 
     optionsFrame = CreateFrame("Frame", "DinoJaegerHelperOptionsFrame", UIParent, BACKDROP)
-    optionsFrame:SetSize(392, 560)
+    optionsFrame:SetSize(412, 610)
     optionsFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     optionsFrame:SetFrameStrata("DIALOG")
     optionsFrame:SetMovable(true)
@@ -429,8 +480,8 @@ function NS.CreateOptions()
 
     -- Bereich 1: Anzeige, Schrift & Farbe
     local sec1 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
-    sec1:SetPoint("TOPLEFT", optionsFrame, "TOPLEFT", 12, -40)
-    sec1:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -12, -40)
+    sec1:SetPoint("TOPLEFT", optionsFrame, "TOPLEFT", 12, -38)
+    sec1:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -12, -38)
     sec1:SetHeight(182)
     ApplyPanelBackdrop(sec1, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
@@ -542,67 +593,76 @@ function NS.CreateOptions()
     btnResetPos:SetPoint("BOTTOMRIGHT", sec1, "BOTTOMRIGHT", -10, 8)
     AttachTooltip(btnResetPos, "Position zurücksetzen", "Setzt das Tracker-Fenster auf die Standardposition neben deinem Charakter zurück.")
 
-    -- Bereich 2: Überwachte Effekte (nur aus Jäger-Liste, max. 8)
+    -- Bereich 2: Überwachte Effekte (nur aus Jäger-Liste, max. 10)
     local sec2 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
-    sec2:SetPoint("TOPLEFT", sec1, "BOTTOMLEFT", 0, -10)
-    sec2:SetPoint("TOPRIGHT", sec1, "BOTTOMRIGHT", 0, -10)
-    sec2:SetHeight(166)
+    sec2:SetPoint("TOPLEFT", sec1, "BOTTOMLEFT", 0, -8)
+    sec2:SetPoint("TOPRIGHT", sec1, "BOTTOMRIGHT", 0, -8)
+    sec2:SetHeight(156)
     ApplyPanelBackdrop(sec2, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     sec2Title = sec2:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     sec2Title:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -8)
-    sec2Title:SetText("|cff33d17aÜberwachte Effekte (0/8)|r |cff8899aa(Buffs, Begleiter, Stiche)|r")
+    sec2Title:SetText("|cff33d17aÜberwachte Effekte (0/10)|r |cff8899aa(Buffs, Begleiter, Ziel)|r")
 
     local scrollFrame = CreateFrame("ScrollFrame", "DinoJaegerHelperBuffScrollFrame", sec2, "UIPanelScrollFrameTemplate")
     scrollFrame:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -26)
     scrollFrame:SetPoint("BOTTOMRIGHT", sec2, "BOTTOMRIGHT", -28, 8)
 
     buffListContent = CreateFrame("Frame", nil, scrollFrame)
-    buffListContent:SetWidth(326)
+    buffListContent:SetWidth(346)
     buffListContent:SetHeight(1)
     scrollFrame:SetScrollChild(buffListContent)
 
-    -- Bereich 3: Jäger-Liste (1-Klick hinzufügen, nur zuverlässig trackbare Fähigkeiten)
+    -- Bereich 3: Jäger-Liste (1-Klick hinzufügen, alle Speccs, scrollbar)
     local sec3 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
-    sec3:SetPoint("TOPLEFT", sec2, "BOTTOMLEFT", 0, -10)
-    sec3:SetPoint("TOPRIGHT", sec2, "BOTTOMRIGHT", 0, -10)
-    sec3:SetHeight(118)
+    sec3:SetPoint("TOPLEFT", sec2, "BOTTOMLEFT", 0, -8)
+    sec3:SetPoint("TOPRIGHT", sec2, "BOTTOMRIGHT", 0, -8)
+    sec3:SetHeight(188)
     ApplyPanelBackdrop(sec3, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     local sec3Title = sec3:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     sec3Title:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10, -8)
-    sec3Title:SetText("|cff33d17aJäger-Liste (1-Klick)|r |cff8899aa(zuverlässig trackbar)|r")
+    sec3Title:SetText("|cff33d17aJäger-Liste (1-Klick)|r |cff8899aa(Alle Speccs – zuverlässig trackbar)|r")
+
+    local filterDefs = {
+        { key = "all",   label = "Alle",       w = 52, tip = "Zeigt zuverlässig trackbare Fähigkeiten aller Jäger-Spezialisierungen." },
+        { key = "basis", label = "Basis",      w = 60, tip = "Grundfähigkeiten, Begleiter-Buffs und Stiche für alle Speccs." },
+        { key = "bm",    label = "Tierherr.",  w = 82, tip = "Tierherrschafts-Fähigkeiten wie Falke beschwören, Tödliche Aspekte, Raserei und Einschüchterung." },
+        { key = "mm",    label = "Treffsich.", w = 82, tip = "Treffsicherheits-Fähigkeiten wie Heckenschützenschuss, Schneller Tod, Rasche Erholung und Streuschuss." },
+        { key = "sv",    label = "Überleben",  w = 80, tip = "Überlebens-Fähigkeiten wie Abschreckung, Streichertritt, Beute aufspüren und Aufschlitzende Schläge." },
+    }
+    local filterX = 10
+    for _, fd in ipairs(filterDefs) do
+        local fBtn = CreateFlatButton(sec3, fd.label, fd.w, 18, function()
+            NS.SetPresetSpecFilter(fd.key)
+        end)
+        fBtn:SetPoint("TOPLEFT", sec3, "TOPLEFT", filterX, -26)
+        fBtn.specKey = fd.key
+        SetButtonSelected(fBtn, fd.key == selectedSpecFilter)
+        AttachTooltip(fBtn, "Filter: " .. ((NS.SPEC_LABELS and NS.SPEC_LABELS[fd.key]) or fd.label), fd.tip)
+        specFilterButtons[#specFilterButtons + 1] = fBtn
+        filterX = filterX + fd.w + 3
+    end
+
+    local presetScrollFrame = CreateFrame("ScrollFrame", "DinoJaegerHelperPresetScrollFrame", sec3, "UIPanelScrollFrameTemplate")
+    presetScrollFrame:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10, -48)
+    presetScrollFrame:SetPoint("BOTTOMRIGHT", sec3, "BOTTOMRIGHT", -28, 24)
+
+    presetListContent = CreateFrame("Frame", nil, presetScrollFrame)
+    presetListContent:SetWidth(350)
+    presetListContent:SetHeight(1)
+    presetScrollFrame:SetScrollChild(presetListContent)
 
     local legend = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    legend:SetPoint("BOTTOMLEFT", sec3, "BOTTOMLEFT", 10, 8)
-    legend:SetText("|cff73d9ffHellblau|r = Eigene / Begleiter / Falken   •   |cffff9426Orange|r = Stiche am Ziel")
+    legend:SetPoint("BOTTOMLEFT", sec3, "BOTTOMLEFT", 10, 7)
+    legend:SetText("|cff73d9ffHellblau|r = Eigene / Begleiter / Falken   •   |cffff9426Orange|r = Ziel-Effekte")
 
     quickAddEmptyText = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    quickAddEmptyText:SetPoint("CENTER", sec3, "CENTER", 0, 0)
+    quickAddEmptyText:SetPoint("CENTER", presetScrollFrame, "CENTER", 0, 0)
     quickAddEmptyText:SetText("")
-
-    for i = 1, 9 do
-        local col = (i - 1) % 3
-        local row = math.floor((i - 1) / 3)
-        local qb = CreateFlatButton(sec3, "", 115, 20, function() end)
-        qb:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10 + col * 119, -28 - row * 22)
-        qb:HookScript("OnEnter", function(self)
-            if not GameTooltip or not self.fullName then return end
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine(self.fullName, 1, 1, 1)
-            GameTooltip:AddLine("Quelle: " .. (NS.SOURCE_LABELS[self.srcKey or "any"] or "Alle"), 0.7, 0.7, 0.7)
-            GameTooltip:AddLine("Klicken zum Hinzufügen", 0.2, 0.82, 0.48)
-            GameTooltip:Show()
-        end)
-        qb:HookScript("OnLeave", function()
-            if GameTooltip then GameTooltip:Hide() end
-        end)
-        qb:Hide()
-        quickAddButtons[i] = qb
-    end
 
     -- Fußzeile
     local footerHint = optionsFrame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    footerHint:SetPoint("BOTTOM", optionsFrame, "BOTTOM", 0, 12)
+    footerHint:SetPoint("BOTTOM", optionsFrame, "BOTTOM", 0, 10)
     footerHint:SetText("Chat: /djh (Menü)  •  /djh lock (Sperren)  •  /djh test (Testmodus)")
 end

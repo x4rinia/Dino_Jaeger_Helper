@@ -1,10 +1,10 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.3"
+NS.VERSION = "1.6.4"
 
 NS.DB_VERSION = 4
-NS.MAX_TRACKED_ITEMS = 8
+NS.MAX_TRACKED_ITEMS = 10
 NS.testMode = false
 NS.inCombat = false
 
@@ -23,18 +23,52 @@ NS.SOURCE_LABELS = {
     target = "Gegner",
 }
 
--- Jäger-Vorschläge (deutsche Namen, Teilwort-Suche).
--- src: "totem" = Beschwörung/Totem, "player" = eigener Buff, "pet" = Begleiter, "target" = Stich am Ziel
+-- Spezialisierungs-Kategorien für die kuratierte Jäger-Liste
+NS.SPEC_LABELS = {
+    all   = "Alle",
+    basis = "Basis / Alle Speccs",
+    bm    = "Tierherrschaft",
+    mm    = "Treffsicherheit",
+    sv    = "Überleben",
+}
+
+-- Jäger-Vorschläge über alle Speccs (deutsche Namen + Aliase für Procs/Auren).
+-- src: "totem" = Beschwörung/Totem, "player" = eigener Buff, "pet" = Begleiter, "target" = Ziel-Debuff
 NS.HUNTER_PRESETS = {
-    { q = "Falke beschwören",        src = "totem",  dur = 18, icon = 132158 },
-    { q = "Schnellfeuer",            src = "player", dur = 15, icon = 132208 },
-    { q = "Abschreckung",            src = "player", dur = 10, icon = 132369 },
-    { q = "Tier heilen",             src = "pet",    dur = 15, icon = 132179 },
-    { q = "Zorn des Wildtiers",      src = "pet",    dur = 18, icon = 132127 },
-    { q = "Schlangenbiss",           src = "target", dur = 15, icon = 132204 },
-    { q = "Vipernbiss",              src = "target", dur = 8,  icon = 132157 },
-    { q = "Skorpidstich",            src = "target", dur = 20, icon = 132169 },
-    { q = "Stich des Flügeldrachen", src = "target", dur = 12, icon = 135125 },
+    -- Tierherrschaft (Beast Mastery)
+    { q = "Falke beschwören",        src = "totem",  dur = 18,  icon = 132158, spec = "bm",    desc = "Beschworene Falken (max. 2 gleichzeitig, 18 Sek.)" },
+    { q = "Tödliche Aspekte",        src = "player", dur = 12,  icon = 132152, spec = "bm",    aliases = { "Schnellschüsse", "Schnelle Schläge", "Quick Shots", "Quick Strikes" }, noCastFallback = true, desc = "+30% Angriffstempo-Proc durch Aspekt des Falken / Wildtiers (12 Sek.)" },
+    { q = "Zorn des Wildtiers",      src = "pet",    dur = 18,  icon = 132127, spec = "bm",    desc = "Begleiter-Enrage mit erhöhtem Schaden (18 Sek.)" },
+    { q = "Raserei",                 src = "pet",    dur = 8,   icon = 132183, spec = "bm",    aliases = { "Frenzy" }, noCastFallback = true, desc = "+30% Begleiter-Angriffstempo nach kritischem Treffer (8 Sek.)" },
+    { q = "Einschüchterung",         src = "target", dur = 3,   icon = 132111, spec = "bm",    noCastFallback = true, desc = "Betäubung am aktuellen Ziel durch deinen Begleiter (3 Sek.)" },
+
+    -- Treffsicherheit (Marksmanship)
+    { q = "Heckenschützenschuss",    src = "player", dur = 10,  icon = 132222, spec = "mm",    aliases = { "Heckenschütze", "Sniper Shot" }, desc = "+10m Reichweite für deine nächsten 3 Schüsse (10 Sek.)" },
+    { q = "Schneller Tod",           src = "player", dur = 20,  icon = 132205, spec = "mm",    aliases = { "Rapid Killing" }, noCastFallback = true, desc = "+20% Schaden für die nächste Schussfähigkeit nach einem Kill (20 Sek.)" },
+    { q = "Rasche Erholung",         src = "player", dur = 15,  icon = 132206, spec = "mm",    aliases = { "Schnelle Erholung", "Rapid Recuperation" }, noCastFallback = true, desc = "Manaregeneration läuft nach Schlangenbiss während des Wirkens weiter (15 Sek.)" },
+    { q = "Streuschuss",             src = "target", dur = 4,   icon = 132153, spec = "mm",    desc = "Orientierungslosigkeit am aktuellen Ziel (4 Sek.)" },
+
+    -- Überleben (Survival)
+    { q = "Abschreckung",            src = "player", dur = 10,  icon = 132369, spec = "sv",    desc = "+25% Ausweichen- und Parierchance (10 Sek.)" },
+    { q = "Streichertritt",          src = "player", dur = 3,   icon = 132294, spec = "sv",    aliases = { "Strider Kick" }, desc = "+30% Bewegungstempo nach Streichertritt (3 Sek.)" },
+    { q = "Beute aufspüren",         src = "player", dur = 10,  icon = 132163, spec = "sv",    aliases = { "Beute entblößen", "Expose Prey" }, noCastFallback = true, desc = "Proc-Fenster für Mungobiss gegen Ziele mit Mal des Jägers (10 Sek.)" },
+    { q = "Aufschlitzende Schläge",  src = "target", dur = 21,  icon = 132155, spec = "sv",    aliases = { "Aufschlitzen", "Lacerating Strikes" }, noCastFallback = true, desc = "Blutungseffekt durch Mungobiss am aktuellen Ziel (21 Sek.)" },
+    { q = "Gegenangriff",            src = "target", dur = 5,   icon = 132336, spec = "sv",    desc = "Bewegungsunfähigkeit am aktuellen Ziel nach Parieren (5 Sek.)" },
+    { q = "Stich des Flügeldrachen", src = "target", dur = 12,  icon = 135125, spec = "sv",    desc = "Schlaf- bzw. DoT-Stich am aktuellen Ziel (12 Sek.)" },
+
+    -- Basis / Alle Speccs (Spieler, Begleiter & Stiche/Ziel-Debuffs)
+    { q = "Schnellfeuer",            src = "player", dur = 15,  icon = 132208, spec = "basis", desc = "+40% Distanzangriffstempo (15 Sek.)" },
+    { q = "Wutgeheul",               src = "player", dur = 10,  icon = 132242, spec = "basis", aliases = { "Furious Howl" }, noCastFallback = true, desc = "Angriffskraft-Buff deines Wolf-Begleiters für den nächsten Angriff (10 Sek.)" },
+    { q = "Tier heilen",             src = "pet",    dur = 15,  icon = 132179, spec = "basis", desc = "Heilung über Zeit auf deinem Begleiter (15 Sek.)" },
+    { q = "Spurt",                   src = "pet",    dur = 15,  icon = 132120, spec = "basis", aliases = { "Sturzflug", "Dash", "Dive" }, noCastFallback = true, desc = "Tempo-Buff deines Begleiters – erkennt Spurt und Sturzflug (15 Sek.)" },
+    { q = "Panzerschild",            src = "pet",    dur = 12,  icon = 132199, spec = "basis", aliases = { "Shell Shield" }, noCastFallback = true, desc = "50% Schadensreduktion deines Schildkröten-Begleiters (12 Sek.)" },
+    { q = "Mal des Jägers",          src = "target", dur = 120, icon = 132212, spec = "basis", desc = "Distanzangriffskraft-Markierung am aktuellen Ziel (2 Min.)" },
+    { q = "Schlangenbiss",           src = "target", dur = 15,  icon = 132204, spec = "basis", aliases = { "Schlangengift" }, desc = "Natur-Schaden über Zeit am aktuellen Ziel (15 Sek.)" },
+    { q = "Vipernbiss",              src = "target", dur = 8,   icon = 132157, spec = "basis", desc = "Manaentzug über Zeit am aktuellen Ziel (8 Sek.)" },
+    { q = "Skorpidstich",            src = "target", dur = 20,  icon = 132169, spec = "basis", desc = "Verringert Stärke und Beweglichkeit des aktuellen Ziels (20 Sek.)" },
+    { q = "Erschütternder Schuss",   src = "target", dur = 4,   icon = 135860, spec = "basis", desc = "Verlangsamung (inkl. Betäubungs-Proc) am aktuellen Ziel (4 Sek.)" },
+    { q = "Zurechtstutzen",          src = "target", dur = 10,  icon = 132309, spec = "basis", desc = "Nahkampf-Verlangsamung (inkl. Festsetzen-Proc) am aktuellen Ziel (10 Sek.)" },
+    { q = "Wildtier ängstigen",      src = "target", dur = 20,  icon = 132118, spec = "basis", desc = "Furcht-Effekt auf einem Wildtier-Ziel (bis 20 Sek.)" },
 }
 
 -- Klassen-Kennung des Spielers (z. B. "HUNTER")
@@ -143,6 +177,38 @@ local function NoteSpellMeta(name, icon, duration, spellId)
     end
 end
 
+local function PresetHasTerm(p, lowerTerm, allowSubstring)
+    if not p or not lowerTerm or lowerTerm == "" then return false end
+    local function CheckTerm(term)
+        if type(term) ~= "string" or term == "" then return false end
+        local pLower = string.lower(term)
+        if pLower == lowerTerm then return true end
+        if allowSubstring and (pLower:find(lowerTerm, 1, true) or lowerTerm:find(pLower, 1, true)) then
+            return true
+        end
+        return false
+    end
+    if CheckTerm(p.q) then return true end
+    if p.aliases then
+        for _, alias in ipairs(p.aliases) do
+            if CheckTerm(alias) then return true end
+        end
+    end
+    return false
+end
+
+function NS.FindHunterPreset(query)
+    local q = NS.Trim(query)
+    if q == "" then return nil end
+    local lowerQ = string.lower(q)
+    for _, p in ipairs(NS.HUNTER_PRESETS) do
+        if PresetHasTerm(p, lowerQ, false) then
+            return p
+        end
+    end
+    return nil
+end
+
 -- Merkt sich außerhalb des Kampfes Spell-IDs der überwachten Effekte & Falken,
 -- damit sie im Kampf auch dann erkannt werden, wenn C_Spell.GetSpellName secret ist.
 local function NoteWatchedSpellIDs()
@@ -170,6 +236,12 @@ local function NoteWatchedSpellIDs()
         for _, cfg in ipairs(NS.db.buffs) do
             if cfg.query then
                 LearnQuery(cfg.query)
+                local p = NS.FindHunterPreset(cfg.query)
+                if p and p.aliases then
+                    for _, alias in ipairs(p.aliases) do
+                        LearnQuery(alias)
+                    end
+                end
             end
         end
     end
@@ -181,33 +253,53 @@ function NS.ResolveSpellIcon(query)
     end
     local qStr = tostring(query)
     local lower = string.lower(qStr)
+    local preset = NS.FindHunterPreset(qStr)
 
-    -- 1) Gelernte echte Icon-Daten bevorzugen
+    -- 1) Gelernte echte Icon-Daten bevorzugen (inkl. Aliase)
     local learned = learnedSpellMeta[lower]
     if learned and learned.icon then
         return learned.icon
     end
-
-    -- 2) Live WoW-Spell-API befragen
-    local key = tonumber(query) or qStr
-    if C_Spell and C_Spell.GetSpellTexture then
-        local ok, tex = pcall(C_Spell.GetSpellTexture, key)
-        if ok and tex and not NS.IsSecret(tex) then
-            return tex
-        end
-    end
-    if GetSpellTexture then
-        local ok, tex = pcall(GetSpellTexture, key)
-        if ok and tex and not NS.IsSecret(tex) then
-            return tex
+    if preset and preset.aliases then
+        for _, alias in ipairs(preset.aliases) do
+            local aliasMeta = learnedSpellMeta[string.lower(alias)]
+            if aliasMeta and aliasMeta.icon then
+                return aliasMeta.icon
+            end
         end
     end
 
-    -- 3) Jäger-Presets durchsuchen (exakt oder Teilwort)
+    -- 2) Live WoW-Spell-API befragen (inkl. Aliase)
+    local function TryGetSpellTexture(keyOrName)
+        local key = tonumber(keyOrName) or tostring(keyOrName)
+        if C_Spell and C_Spell.GetSpellTexture then
+            local ok, tex = pcall(C_Spell.GetSpellTexture, key)
+            if ok and tex and not NS.IsSecret(tex) then
+                return tex
+            end
+        end
+        if GetSpellTexture then
+            local ok, tex = pcall(GetSpellTexture, key)
+            if ok and tex and not NS.IsSecret(tex) then
+                return tex
+            end
+        end
+        return nil
+    end
+
+    local liveTex = TryGetSpellTexture(query)
+    if liveTex then return liveTex end
+    if preset and preset.aliases then
+        for _, alias in ipairs(preset.aliases) do
+            local aliasTex = TryGetSpellTexture(alias)
+            if aliasTex then return aliasTex end
+        end
+    end
+
+    -- 3) Jäger-Presets durchsuchen (exakt, Teilwort oder Alias)
     for _, p in ipairs(NS.HUNTER_PRESETS) do
-        local pLower = string.lower(p.q)
-        if pLower == lower or pLower:find(lower, 1, true) or lower:find(pLower, 1, true) then
-            if p.icon then return p.icon end
+        if PresetHasTerm(p, lower, true) and p.icon then
+            return p.icon
         end
     end
 
@@ -228,11 +320,8 @@ local function ResolveSpellDuration(spellName)
     end
 
     for _, p in ipairs(NS.HUNTER_PRESETS) do
-        local pLower = string.lower(p.q)
-        if pLower == lower or pLower:find(lower, 1, true) or lower:find(pLower, 1, true) then
-            if p.dur and p.dur > 0 then
-                return p.dur
-            end
+        if PresetHasTerm(p, lower, true) and p.dur and p.dur > 0 then
+            return p.dur
         end
     end
     return nil
@@ -247,11 +336,8 @@ local function IsEnemyConfig(cfg)
     if src == "any" and type(cfg.query) == "string" and cfg.query ~= "" then
         local qLower = string.lower(cfg.query)
         for _, p in ipairs(NS.HUNTER_PRESETS) do
-            if p.src == "target" then
-                local pLower = string.lower(p.q)
-                if pLower == qLower or pLower:find(qLower, 1, true) or qLower:find(pLower, 1, true) then
-                    return true
-                end
+            if p.src == "target" and PresetHasTerm(p, qLower, true) then
+                return true
             end
         end
     end
@@ -632,7 +718,25 @@ local function MatchesEntry(aura, query)
     if num then
         return aura.spellId == num
     end
-    return string.lower(aura.name):find(string.lower(query), 1, true) ~= nil
+    local auraLower = string.lower(aura.name)
+    local qLower = string.lower(query)
+    if auraLower:find(qLower, 1, true) ~= nil then
+        return true
+    end
+    local preset = NS.FindHunterPreset(query)
+    if preset then
+        if auraLower:find(string.lower(preset.q), 1, true) ~= nil then
+            return true
+        end
+        if preset.aliases then
+            for _, alias in ipairs(preset.aliases) do
+                if auraLower:find(string.lower(alias), 1, true) ~= nil then
+                    return true
+                end
+            end
+        end
+    end
+    return false
 end
 
 -- Prüft, ob der Spieler aktuell irgendeinen Aspekt-Buff aktiv hat
@@ -771,7 +875,7 @@ function NS.GetTestDisplayEntries()
     return entries
 end
 
--- Liefert alle aktuell aktiven Einträge aus der überwachten Liste (max. 8)
+-- Liefert alle aktuell aktiven Einträge aus der überwachten Liste (max. 10)
 function NS.GetActiveDisplayEntries()
     local entries = {}
     local db = NS.db
@@ -1054,24 +1158,12 @@ function NS.GetActiveDisplayEntries()
         end
     end
 
-    -- Maximal 8 Zeilen gleichzeitig untereinander anzeigen
+    -- Maximal 10 Zeilen gleichzeitig untereinander anzeigen
     while #entries > NS.MAX_TRACKED_ITEMS do
         table.remove(entries)
     end
 
     return entries
-end
-
-function NS.FindHunterPreset(query)
-    local q = NS.Trim(query)
-    if q == "" then return nil end
-    local lowerQ = string.lower(q)
-    for _, p in ipairs(NS.HUNTER_PRESETS) do
-        if string.lower(p.q) == lowerQ then
-            return p
-        end
-    end
-    return nil
 end
 
 function NS.AddTrackedBuff(rawQuery, _)
@@ -1260,7 +1352,7 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
             if not get then return 0 end
             local nowT = GetTime()
             local count = 0
-            for i = 1, 8 do
+            for i = 1, 10 do
                 local ok, a = pcall(get, unit, i, filter)
                 if not ok then NS.Print(string.format("  %s [%s] #%d: pcall error", unit, filter, i)); break end
                 if not a then break end
@@ -1432,12 +1524,15 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                 for _, cfg in ipairs(NS.db.buffs) do
                     if cfg.enabled and cfg.query and cfg.query ~= "" and not NS.IsHawkConfigEntry(cfg) then
                         if MatchesEntry(fakeAura, cfg.query) then
-                            if IsEnemyConfig(cfg) then
-                                RecordCombatTargetCast(spellName, spellId, icon)
-                            else
-                                RecordCombatCastAura(spellName, spellId, icon)
+                            local preset = NS.FindHunterPreset(cfg.query)
+                            if not (preset and preset.noCastFallback) then
+                                if IsEnemyConfig(cfg) then
+                                    RecordCombatTargetCast(spellName, spellId, icon)
+                                else
+                                    RecordCombatCastAura(spellName, spellId, icon)
+                                end
+                                if NS.UpdateTracker then NS.UpdateTracker() end
                             end
-                            if NS.UpdateTracker then NS.UpdateTracker() end
                             break
                         end
                     end

@@ -2,7 +2,7 @@
 
 **by X4rinia und Dino** · *Schlichter Jäger-Buff-Tracker für WoW Forever*
 
-**Dino Jaeger Helper** ist ein leichtgewichtiges, rahmenloses HUD direkt neben deinem Charakter für **WoW Forever** (`Interface: 16001`) – mit dicken, gut lesbaren Countdown-Zahlen für deine beschworenen Falken, eigenen Buffs, Begleiter-Effekte, Stiche am aktuellen Ziel sowie einem optionalen Unterwasser-Atem-Timer.
+**Dino Jaeger Helper** ist ein leichtgewichtiges, rahmenloses HUD direkt neben deinem Charakter für **WoW Forever** (`Interface: 16001`) – mit dicken, gut lesbaren Countdown-Zahlen für deine beschworenen Falken, eigenen Buffs, Begleiter-Effekte, Ziel-Debuffs/Stiche über **alle Jäger-Spezialisierungen** hinweg sowie einem optionalen Unterwasser-Atem-Timer.
 
 ![Dino Jaeger Helper Screenshot](screenshot.jpg)
 
@@ -28,9 +28,16 @@
 
 ## ✨ Was macht Dino Jaeger Helper?
 
-- **Beschworene Falken & Jäger-Buffs (Hellblau):** Verfolgt beschworene Falken (max. 2 gleichzeitig, inklusive Kampf-Fallback), eigene Buffs (*Schnellfeuer*, *Abschreckung*) und Begleiter-Effekte (*Tier heilen*, *Zorn des Wildtiers*).
-- **Stiche am aktuellen Ziel (Orange):** Verfolgt eigene Stiche (*Schlangenbiss*, *Vipernbiss*, *Skorpidstich*, *Stich des Flügeldrachen*) strikt nur am aktuellen, lebendigen Ziel – Effekte von Gruppen- oder Schlachtzugsmitgliedern werden ignoriert.
-- **Bis zu 8 Einträge per 1-Klick-Auswahl:** Alles zusammen max. **8** überwachte Effekte; über die kuratierte **Jäger-Liste** im Menü direkt anklickbar (nur zuverlässig trackbare Fähigkeiten – ohne Fallen oder freie Eingaben).
+- **Bis zu 10 Einträge per 1-Klick-Auswahl:** Insgesamt bis zu **10** überwachte Effekte gleichzeitig; über die kuratierte **Jäger-Liste** im Menü mit Specc-Filter (*Alle*, *Basis*, *Tierherrschaft*, *Treffsicherheit*, *Überleben*) direkt anklickbar (nur zuverlässig trackbare Fähigkeiten – ohne Fallen oder freie Eingaben).
+- **Tierherrschaft (BM):**
+  - *Falke beschwören* (max. 2 gleichzeitig, inklusive Kampf-Fallback), *Tödliche Aspekte* (erkennt *Schnellschüsse* / *Schnelle Schläge*), *Zorn des Wildtiers*, *Raserei*, *Einschüchterung* (Betäubung am Ziel).
+- **Treffsicherheit (MM):**
+  - *Heckenschützenschuss* (Reichweiten-Buff), *Schneller Tod*, *Rasche Erholung*, *Streuschuss* (am Ziel).
+- **Überleben (SV):**
+  - *Abschreckung*, *Streichertritt* (Tempo-Buff), *Beute aufspüren* (Mungobiss-Proc), *Aufschlitzende Schläge* (Mungobiss-Blutung am Ziel), *Gegenangriff* (Festhalten am Ziel), *Stich des Flügeldrachen*.
+- **Basis / Alle Speccs:**
+  - *Schnellfeuer*, *Wutgeheul* (Wolf-Buff), Begleiter-Effekte (*Tier heilen*, *Spurt / Sturzflug*, *Panzerschild*) sowie Ziel-Effekte (*Mal des Jägers*, *Schlangenbiss*, *Vipernbiss*, *Skorpidstich*, *Erschütternder Schuss*, *Zurechtstutzen*, *Wildtier ängstigen*).
+- **Klare Farbtrennung (Hellblau / Orange):** Eigene Buffs, Falken und Begleiter-Effekte erscheinen in **Hellblau**; Stiche und Debuffs am aktuellen, lebendigen Ziel in **Orange** (Effekte von Gruppen- oder Schlachtzugsmitgliedern werden strikt ignoriert).
 - **Klare Anzeige ohne Rahmen:** Schlichter Text mit dicken Countdown-Zahlen (ohne `sek`), optionalen Zauber-Icons und automatischem Ausblenden, sobald nichts aktiv und das Fenster gesperrt ist.
 - **Atem-Timer (Unterwasser):** Zeigt beim Tauchen automatisch die herunterzählende Restzeit dick geschrieben rechts neben Blizzards Atem-Leiste an (im Menü ein-/ausschaltbar; ab `15` orange, ab `5` rot).
 - **Rote Aspekt-Warnung (optional):** Zeigt per Haken im Menü mittig über dem Charakter **„Kein Aspekt aktiv!“** in Rot an (ausgeblendet bei Tod, Reittier oder Flug).
