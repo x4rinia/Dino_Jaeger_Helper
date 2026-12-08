@@ -7,11 +7,6 @@ local minimapBtn
 local chkLocked, chkShowIcons, chkShowMinimap, chkWarnAspect, chkBreathTimer, chkCombatAlert
 local btnTestMode
 local fontSizeValueText, alphaValueText, alphaSlider
-local addInput
-local selectedSource = "any"
-local quickAddMode = "class" -- "class" = Klassen-Liste, "active" = gerade aktiv
-local quickModeButtons = {}
-local sourceButtons = {}
 local sec2Title
 local buffListContent
 local buffRowPool = {}
@@ -150,7 +145,7 @@ end
 function NS.CreateMinimapButton()
     if minimapBtn or not Minimap then return end
 
-    minimapBtn = CreateFrame("Button", "DinoHelperMinimapButton", Minimap)
+    minimapBtn = CreateFrame("Button", "DinoJaegerHelperMinimapButton", Minimap)
     minimapBtn:SetSize(31, 31)
     minimapBtn:SetFrameStrata("MEDIUM")
     minimapBtn:SetFrameLevel(12)
@@ -202,7 +197,7 @@ function NS.CreateMinimapButton()
     minimapBtn:SetScript("OnEnter", function(self)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("Dino Helper", 0.2, 0.82, 0.48)
+        GameTooltip:AddLine("Dino Jaeger Helper", 0.2, 0.82, 0.48)
         GameTooltip:AddLine("Linksklick: Einstellungen öffnen", 1, 1, 1)
         GameTooltip:AddLine("Rechtsklick: Fenster sperren / entsperren", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Ziehen: Button verschieben", 0.65, 0.65, 0.65)
@@ -279,7 +274,7 @@ local function RefreshTrackedBuffList()
 
     if sec2Title then
         local count = #(NS.db.buffs or {})
-        sec2Title:SetText(string.format("|cff33d17aÜberwachte Effekte (%d/%d)|r |cff8899aa(alles zusammen: Buffs, Begleiter, Stiche)|r",
+        sec2Title:SetText(string.format("|cff33d17aÜberwachte Effekte (%d/%d)|r |cff8899aa(Buffs, Begleiter, Stiche)|r",
             count, NS.MAX_TRACKED_ITEMS or 8))
     end
 
@@ -338,33 +333,15 @@ function NS.RefreshActiveBuffButtons()
     end
 
     local shown = 0
-
-    if quickAddMode == "class" then
-        -- Klassen-Liste: feste Vorschläge, egal ob gerade aktiv
-        for _, p in ipairs(NS.GetClassPresets()) do
-            if not trackedLower[string.lower(p.q)] then
-                shown = shown + 1
-                if shown <= #quickAddButtons then
-                    FillQuickButton(quickAddButtons[shown], p.q, p.src)
-                end
+    for _, p in ipairs(NS.GetClassPresets()) do
+        if not trackedLower[string.lower(p.q)] then
+            shown = shown + 1
+            if shown <= #quickAddButtons then
+                FillQuickButton(quickAddButtons[shown], p.q, p.src)
             end
         end
-        quickAddEmptyText:SetText("Alle Jäger-Vorschläge sind bereits in der Liste.")
-    else
-        -- Gerade aktive Buffs/Debuffs (Spieler, Begleiter, Ziel)
-        local active = NS.ScanQuickAddAuras(selectedSource)
-        local seenNames = {}
-        for _, aura in ipairs(active) do
-            if aura.name and not seenNames[aura.name] and not trackedLower[string.lower(aura.name)] then
-                seenNames[aura.name] = true
-                shown = shown + 1
-                if shown <= #quickAddButtons then
-                    FillQuickButton(quickAddButtons[shown], aura.name, aura.source or selectedSource)
-                end
-            end
-        end
-        quickAddEmptyText:SetText("Keine weiteren aktiven Buffs/Debuffs gefunden.")
     end
+    quickAddEmptyText:SetText("Alle Einträge aus der Jäger-Liste sind bereits aktiv.")
 
     if shown == 0 then
         quickAddEmptyText:Show()
@@ -417,8 +394,8 @@ end
 function NS.CreateOptions()
     if optionsFrame then return end
 
-    optionsFrame = CreateFrame("Frame", "DinoHelperOptionsFrame", UIParent, BACKDROP)
-    optionsFrame:SetSize(392, 620)
+    optionsFrame = CreateFrame("Frame", "DinoJaegerHelperOptionsFrame", UIParent, BACKDROP)
+    optionsFrame:SetSize(392, 560)
     optionsFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     optionsFrame:SetFrameStrata("DIALOG")
     optionsFrame:SetMovable(true)
@@ -430,7 +407,7 @@ function NS.CreateOptions()
     ApplyPanelBackdrop(optionsFrame, 0.07, 0.09, 0.12, 0.96, 0.20, 0.82, 0.48, 0.9)
     optionsFrame:Hide()
 
-    tinsert(UISpecialFrames, "DinoHelperOptionsFrame")
+    tinsert(UISpecialFrames, "DinoJaegerHelperOptionsFrame")
 
     -- Titelleiste
     local titleBar = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
@@ -441,7 +418,7 @@ function NS.CreateOptions()
 
     local titleText = titleBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     titleText:SetPoint("LEFT", titleBar, "LEFT", 10, 0)
-    titleText:SetText("|cff33d17aDino Helper|r |cff8899aa– Einstellungen|r")
+    titleText:SetText("|cff33d17aDino Jaeger Helper|r |cff8899aa– Einstellungen|r")
 
     local closeBtn = CreateFrame("Button", nil, optionsFrame, "UIPanelCloseButton")
     closeBtn:SetSize(24, 24)
@@ -472,7 +449,7 @@ function NS.CreateOptions()
     chkShowMinimap = CreateCheckbox(sec1, "Minimap-Button anzeigen", 8, -50, function(val)
         NS.db.minimap.hide = not val
         NS.UpdateMinimapButton()
-    end, "Blendet den Falken-Button an der Minimap ein oder aus. Das Menü bleibt jederzeit über /dh erreichbar.")
+    end, "Blendet den Falken-Button an der Minimap ein oder aus. Das Menü bleibt jederzeit über /djh erreichbar.")
     chkWarnAspect = CreateCheckbox(sec1, "Warnung: Aspekt fehlt", 190, -50, function(val)
         NS.db.warnMissingAspect = val
         NS.UpdateAspectWarning()
@@ -565,73 +542,19 @@ function NS.CreateOptions()
     btnResetPos:SetPoint("BOTTOMRIGHT", sec1, "BOTTOMRIGHT", -10, 8)
     AttachTooltip(btnResetPos, "Position zurücksetzen", "Setzt das Tracker-Fenster auf die Standardposition neben deinem Charakter zurück.")
 
-    -- Bereich 2: Zusätzliche Buffs & Debuffs (Spieler, Begleiter, Gegner/Fallen)
+    -- Bereich 2: Überwachte Effekte (nur aus Jäger-Liste, max. 8)
     local sec2 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
     sec2:SetPoint("TOPLEFT", sec1, "BOTTOMLEFT", 0, -10)
     sec2:SetPoint("TOPRIGHT", sec1, "BOTTOMRIGHT", 0, -10)
-    sec2:SetHeight(188)
+    sec2:SetHeight(166)
     ApplyPanelBackdrop(sec2, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     sec2Title = sec2:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     sec2Title:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -8)
-    sec2Title:SetText("|cff33d17aÜberwachte Effekte (0/8)|r |cff8899aa(alles zusammen: Buffs, Begleiter, Stiche)|r")
+    sec2Title:SetText("|cff33d17aÜberwachte Effekte (0/8)|r |cff8899aa(Buffs, Begleiter, Stiche)|r")
 
-    -- Quellen-Auswahl: Alle / Spieler / Begleiter / Gegner
-    local srcOrder = {
-        { key = "any",    label = "Alle",      w = 64, title = "Quelle: Alle",      desc = "Sucht den Effekt auf Spieler, Begleiter, Beschwörungen und dem aktuellen Ziel." },
-        { key = "player", label = "Spieler",   w = 78, title = "Quelle: Spieler",   desc = "Überwacht eigene Buffs oder Debuffs auf dir selbst (z. B. Schnellfeuer, Abschreckung) in Hellblau." },
-        { key = "pet",    label = "Begleiter", w = 88, title = "Quelle: Begleiter", desc = "Überwacht Effekte auf deinem Begleiter (z. B. Tier heilen, Zorn des Wildtiers) in Hellblau." },
-        { key = "target", label = "Gegner",    w = 78, title = "Quelle: Gegner",    desc = "Überwacht eigene Stiche/Debuffs am aktuell anvisierten Ziel (z. B. Schlangenbiss) in Orange." },
-    }
-    wipe(sourceButtons)
-    local sx = 10
-    for _, s in ipairs(srcOrder) do
-        local sb = CreateFlatButton(sec2, s.label, s.w, 18, function()
-            selectedSource = s.key
-            for k, b in pairs(sourceButtons) do
-                SetButtonSelected(b, k == selectedSource)
-            end
-            NS.RefreshActiveBuffButtons()
-        end)
-        sb:SetPoint("TOPLEFT", sec2, "TOPLEFT", sx, -26)
-        AttachTooltip(sb, s.title, s.desc)
-        sourceButtons[s.key] = sb
-        SetButtonSelected(sb, s.key == selectedSource)
-        sx = sx + s.w + 6
-    end
-
-    addInput = CreateFrame("EditBox", "DinoHelperAddBuffInput", sec2, "InputBoxTemplate")
-    addInput:SetSize(244, 22)
-    addInput:SetPoint("TOPLEFT", sec2, "TOPLEFT", 14, -50)
-    addInput:SetAutoFocus(false)
-    AttachTooltip(addInput, "Effekt eingeben", "Gib einen Buff-/Debuff-Namen (oder ein Teilwort / eine Zauber-ID) ein und drücke Enter oder klicke auf 'Hinzufügen'.")
-    addInput:SetScript("OnEnterPressed", function(self)
-        local ok, info = NS.AddTrackedBuff(self:GetText(), selectedSource)
-        if ok then
-            self:SetText("")
-        else
-            NS.Print(info)
-        end
-        self:ClearFocus()
-    end)
-    addInput:SetScript("OnEscapePressed", function(self)
-        self:ClearFocus()
-    end)
-
-    local btnAdd = CreateFlatButton(sec2, "Hinzufügen", 92, 22, function()
-        local ok, info = NS.AddTrackedBuff(addInput:GetText(), selectedSource)
-        if ok then
-            addInput:SetText("")
-        else
-            NS.Print(info)
-        end
-        addInput:ClearFocus()
-    end)
-    btnAdd:SetPoint("LEFT", addInput, "RIGHT", 8, 0)
-    AttachTooltip(btnAdd, "Effekt hinzufügen", "Fügt den eingegebenen Namen oder die Zauber-ID mit der gewählten Quelle oben zur Liste hinzu (max. 8 Einträge).")
-
-    local scrollFrame = CreateFrame("ScrollFrame", "DinoHelperBuffScrollFrame", sec2, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -78)
+    local scrollFrame = CreateFrame("ScrollFrame", "DinoJaegerHelperBuffScrollFrame", sec2, "UIPanelScrollFrameTemplate")
+    scrollFrame:SetPoint("TOPLEFT", sec2, "TOPLEFT", 10, -26)
     scrollFrame:SetPoint("BOTTOMRIGHT", sec2, "BOTTOMRIGHT", -28, 8)
 
     buffListContent = CreateFrame("Frame", nil, scrollFrame)
@@ -639,50 +562,30 @@ function NS.CreateOptions()
     buffListContent:SetHeight(1)
     scrollFrame:SetScrollChild(buffListContent)
 
-    -- Bereich 3: Aktive Buffs/Debuffs (1-Klick übernehmen)
+    -- Bereich 3: Jäger-Liste (1-Klick hinzufügen, nur zuverlässig trackbare Fähigkeiten)
     local sec3 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
     sec3:SetPoint("TOPLEFT", sec2, "BOTTOMLEFT", 0, -10)
     sec3:SetPoint("TOPRIGHT", sec2, "BOTTOMRIGHT", 0, -10)
-    sec3:SetHeight(156)
+    sec3:SetHeight(118)
     ApplyPanelBackdrop(sec3, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     local sec3Title = sec3:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     sec3Title:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10, -8)
-    sec3Title:SetText("|cff33d17aVorschläge (1-Klick)|r")
-
-    -- Reiter: Klassen-Liste / Gerade aktiv
-    local function SetQuickMode(mode)
-        quickAddMode = mode
-        for k, b in pairs(quickModeButtons) do
-            SetButtonSelected(b, k == quickAddMode)
-        end
-        NS.RefreshActiveBuffButtons()
-    end
-
-    local btnModeActive = CreateFlatButton(sec3, "Gerade aktiv", 86, 18, function() SetQuickMode("active") end)
-    btnModeActive:SetPoint("TOPRIGHT", sec3, "TOPRIGHT", -8, -5)
-    AttachTooltip(btnModeActive, "Gerade aktiv", "Zeigt alle aktuell aktiven Buffs und Debuffs (passend zur gewählten Quelle oben) zum schnellen Übernehmen.")
-    local btnModeClass = CreateFlatButton(sec3, "Jäger-Liste", 86, 18, function() SetQuickMode("class") end)
-    btnModeClass:SetPoint("RIGHT", btnModeActive, "LEFT", -4, 0)
-    AttachTooltip(btnModeClass, "Jäger-Liste", "Zeigt typische Jäger-Fähigkeiten (Falken, Buffs, Begleiter, Stiche) zum Hinzufügen per 1-Klick.")
-    quickModeButtons.class = btnModeClass
-    quickModeButtons.active = btnModeActive
-    SetButtonSelected(btnModeClass, true)
-    SetButtonSelected(btnModeActive, false)
+    sec3Title:SetText("|cff33d17aJäger-Liste (1-Klick)|r |cff8899aa(zuverlässig trackbar)|r")
 
     local legend = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    legend:SetPoint("BOTTOMLEFT", sec3, "BOTTOMLEFT", 10, 6)
+    legend:SetPoint("BOTTOMLEFT", sec3, "BOTTOMLEFT", 10, 8)
     legend:SetText("|cff73d9ffHellblau|r = Eigene / Begleiter / Falken   •   |cffff9426Orange|r = Stiche am Ziel")
 
     quickAddEmptyText = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     quickAddEmptyText:SetPoint("CENTER", sec3, "CENTER", 0, 0)
     quickAddEmptyText:SetText("")
 
-    for i = 1, 15 do
+    for i = 1, 9 do
         local col = (i - 1) % 3
         local row = math.floor((i - 1) / 3)
-        local qb = CreateFlatButton(sec3, "", 115, 19, function() end)
-        qb:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10 + col * 119, -28 - row * 21)
+        local qb = CreateFlatButton(sec3, "", 115, 20, function() end)
+        qb:SetPoint("TOPLEFT", sec3, "TOPLEFT", 10 + col * 119, -28 - row * 22)
         qb:HookScript("OnEnter", function(self)
             if not GameTooltip or not self.fullName then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -701,5 +604,5 @@ function NS.CreateOptions()
     -- Fußzeile
     local footerHint = optionsFrame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     footerHint:SetPoint("BOTTOM", optionsFrame, "BOTTOM", 0, 12)
-    footerHint:SetText("Chat: /dh (Menü)  •  /dh lock (Sperren)  •  /dh test (Testmodus)")
+    footerHint:SetText("Chat: /djh (Menü)  •  /djh lock (Sperren)  •  /djh test (Testmodus)")
 end

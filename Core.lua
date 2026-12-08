@@ -1,9 +1,9 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.2"
+NS.VERSION = "1.6.3"
 
-NS.DB_VERSION = 3
+NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 8
 NS.testMode = false
 NS.inCombat = false
@@ -623,48 +623,7 @@ function NS.ScanUnitAuras(unit, filter)
     return results, sawSecret
 end
 
--- Für die 1-Klick-Auswahl im Menü: aktive Buffs/Debuffs von Spieler, Begleiter & Ziel sammeln
-function NS.ScanQuickAddAuras(sourceMode)
-    local combined = {}
-    local seen = {}
-
-    local function Collect(unit, filter, tag)
-        if not UnitExists(unit) then return end
-        if unit == "target" and ((UnitInParty and UnitInParty(unit)) or (UnitInRaid and UnitInRaid(unit))) then return end
-        local list = NS.ScanUnitAuras(unit, filter)
-        for _, a in ipairs(list) do
-            local key = string.lower(a.name or "")
-            if key ~= "" and not seen[key] then
-                seen[key] = true
-                combined[#combined + 1] = {
-                    name = a.name,
-                    source = tag,
-                }
-            end
-        end
-    end
-
-    if sourceMode == "player" then
-        Collect("player", "HELPFUL", "player")
-        Collect("player", "HARMFUL", "player")
-    elseif sourceMode == "pet" then
-        Collect("pet", "HELPFUL", "pet")
-        Collect("pet", "HARMFUL", "pet")
-    elseif sourceMode == "target" then
-        Collect("target", "HARMFUL|PLAYER", "target")
-        if not (UnitIsFriend and UnitIsFriend("player", "target")) then
-            Collect("target", "HELPFUL", "target")
-        end
-    else
-        Collect("target", "HARMFUL|PLAYER", "target")
-        Collect("pet", "HELPFUL", "pet")
-        Collect("player", "HELPFUL", "player")
-        Collect("player", "HARMFUL", "player")
-    end
-
-    return combined
-end
-
+-- Entfernte unbenutzte ScanQuickAddAuras-Funktion (nur kuratierte Jäger-Liste erlaubt)
 local function MatchesEntry(aura, query)
     if not aura or not aura.name or not query or query == "" then
         return false
@@ -1103,13 +1062,29 @@ function NS.GetActiveDisplayEntries()
     return entries
 end
 
-function NS.AddTrackedBuff(rawQuery, source)
-    local q = NS.Trim(rawQuery)
-    if q == "" then return false, "Bitte einen Buff-/Debuff-Namen oder eine Zauber-ID eingeben." end
-    local src = source or "any"
+function NS.FindHunterPreset(query)
+    local q = NS.Trim(query)
+    if q == "" then return nil end
+    local lowerQ = string.lower(q)
+    for _, p in ipairs(NS.HUNTER_PRESETS) do
+        if string.lower(p.q) == lowerQ then
+            return p
+        end
+    end
+    return nil
+end
+
+function NS.AddTrackedBuff(rawQuery, _)
+    local preset = NS.FindHunterPreset(rawQuery)
+    if not preset then
+        return false, "Es können nur Effekte aus der Jäger-Liste hinzugefügt werden."
+    end
+    local q = preset.q
+    local src = preset.src
     local lowerQ = string.lower(q)
     for _, item in ipairs(NS.db.buffs) do
-        if string.lower(item.query or "") == lowerQ and (item.source or "any") == src then
+        if string.lower(item.query or "") == lowerQ then
+            item.source = src
             item.enabled = true
             NS.RefreshAll()
             return false, "Eintrag ist bereits in der Liste (aktiviert)."
@@ -1147,31 +1122,31 @@ function NS.RefreshAll()
 end
 
 local function InitDB()
-    if type(DinoHelperDB) ~= "table" then
-        DinoHelperDB = {}
+    if type(DinoJaegerHelperDB) ~= "table" then
+        DinoJaegerHelperDB = {}
     end
 
-    local oldVer = DinoHelperDB.dbVersion or 0
+    local oldVer = DinoJaegerHelperDB.dbVersion or 0
     if oldVer < 2 then
-        DinoHelperDB.buffs = {}
+        DinoJaegerHelperDB.buffs = {}
     end
 
     for k, v in pairs(NS.DEFAULTS) do
-        if DinoHelperDB[k] == nil then
-            DinoHelperDB[k] = DeepCopy(v)
+        if DinoJaegerHelperDB[k] == nil then
+            DinoJaegerHelperDB[k] = DeepCopy(v)
         end
     end
-    if type(DinoHelperDB.pos) ~= "table" then
-        DinoHelperDB.pos = DeepCopy(NS.DEFAULTS.pos)
+    if type(DinoJaegerHelperDB.pos) ~= "table" then
+        DinoJaegerHelperDB.pos = DeepCopy(NS.DEFAULTS.pos)
     end
-    if type(DinoHelperDB.minimap) ~= "table" then
-        DinoHelperDB.minimap = DeepCopy(NS.DEFAULTS.minimap)
-    elseif DinoHelperDB.minimap.angle == 220 then
+    if type(DinoJaegerHelperDB.minimap) ~= "table" then
+        DinoJaegerHelperDB.minimap = DeepCopy(NS.DEFAULTS.minimap)
+    elseif DinoJaegerHelperDB.minimap.angle == 220 then
         -- Weg von Dino_Questfortschritt (222°) schieben
-        DinoHelperDB.minimap.angle = 185
+        DinoJaegerHelperDB.minimap.angle = 185
     end
-    if type(DinoHelperDB.buffs) ~= "table" then
-        DinoHelperDB.buffs = {}
+    if type(DinoJaegerHelperDB.buffs) ~= "table" then
+        DinoJaegerHelperDB.buffs = {}
     end
 
     -- Migration v3: Für Jäger "Falke beschwören" direkt in die reguläre Liste legen,
@@ -1179,39 +1154,62 @@ local function InitDB()
     if oldVer < 3 then
         if NS.GetPlayerClassFile() == "HUNTER" then
             local hasHawk = false
-            for _, item in ipairs(DinoHelperDB.buffs) do
+            for _, item in ipairs(DinoJaegerHelperDB.buffs) do
                 if NS.IsSummonedHawkName(item.query) then
                     hasHawk = true
                     break
                 end
             end
-            if not hasHawk and #DinoHelperDB.buffs < NS.MAX_TRACKED_ITEMS then
-                table.insert(DinoHelperDB.buffs, 1, {
+            if not hasHawk and #DinoJaegerHelperDB.buffs < NS.MAX_TRACKED_ITEMS then
+                table.insert(DinoJaegerHelperDB.buffs, 1, {
                     query = "Falke beschwören",
                     source = "totem",
                     enabled = true,
                 })
             end
         end
-        DinoHelperDB.dbVersion = NS.DB_VERSION
     end
 
-    while #DinoHelperDB.buffs > NS.MAX_TRACKED_ITEMS do
-        table.remove(DinoHelperDB.buffs)
+    -- Migration v4: Nur noch zuverlässig trackbare Einträge aus der Jäger-Liste behalten
+    -- (entfernt alte Fallen wie Eiskältefalle / Frostfalle sowie freie Einträge automatisch)
+    if oldVer < 4 then
+        local cleaned = {}
+        local seen = {}
+        for _, item in ipairs(DinoJaegerHelperDB.buffs) do
+            local preset = NS.FindHunterPreset(item and item.query)
+            if preset then
+                local key = string.lower(preset.q)
+                if not seen[key] then
+                    seen[key] = true
+                    cleaned[#cleaned + 1] = {
+                        query = preset.q,
+                        source = preset.src,
+                        enabled = (item.enabled ~= false),
+                    }
+                end
+            end
+        end
+        DinoJaegerHelperDB.buffs = cleaned
+        DinoJaegerHelperDB.dbVersion = NS.DB_VERSION
     end
 
-    NS.db = DinoHelperDB
+    while #DinoJaegerHelperDB.buffs > NS.MAX_TRACKED_ITEMS do
+        table.remove(DinoJaegerHelperDB.buffs)
+    end
+
+    NS.db = DinoJaegerHelperDB
 end
 
 function NS.Print(msg)
-    DEFAULT_CHAT_FRAME:AddMessage("|cff33d17a[Dino Helper]|r " .. tostring(msg))
+    DEFAULT_CHAT_FRAME:AddMessage("|cff33d17a[Dino Jaeger Helper]|r " .. tostring(msg))
 end
 
-SLASH_DINOHELPER1 = "/dh"
-SLASH_DINOHELPER2 = "/dinohelper"
-SlashCmdList["DINOHELPER"] = function(msg)
+SLASH_DINOJAEGERHELPER1 = "/djh"
+SLASH_DINOJAEGERHELPER2 = "/dinojaegerhelper"
+SLASH_DINOJAEGERHELPER3 = "/dh"
+SlashCmdList["DINOJAEGERHELPER"] = function(msg)
     if not NS.IsHunter() or not NS.db then
-        NS.Print("Dino Helper ist nur für Jäger aktiv.")
+        NS.Print("Dino Jaeger Helper ist nur für Jäger aktiv.")
         return
     end
     local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
@@ -1287,13 +1285,13 @@ SlashCmdList["DINOHELPER"] = function(msg)
         end
         DumpAuras("player", "HELPFUL", false)
     else
-        NS.Print("Befehle: |cffffffff/dh|r (Menü), |cffffffff/dh lock|r (Sperren/Verschieben), |cffffffff/dh test|r (Testmodus), |cffffffff/dh reset|r (Position)")
+        NS.Print("Befehle: |cffffffff/djh|r (Menü), |cffffffff/djh lock|r (Sperren/Verschieben), |cffffffff/djh test|r (Testmodus), |cffffffff/djh reset|r (Position)")
     end
 end
 
-function DinoHelper_OnCompartmentClick(_, buttonName)
+function DinoJaegerHelper_OnCompartmentClick(_, buttonName)
     if not NS.IsHunter() or not NS.db then
-        NS.Print("Dino Helper ist nur für Jäger aktiv.")
+        NS.Print("Dino Jaeger Helper ist nur für Jäger aktiv.")
         return
     end
     if buttonName == "RightButton" then
@@ -1304,16 +1302,16 @@ function DinoHelper_OnCompartmentClick(_, buttonName)
     end
 end
 
-function DinoHelper_OnCompartmentEnter(_, menuButtonFrame)
+function DinoJaegerHelper_OnCompartmentEnter(_, menuButtonFrame)
     if not GameTooltip then return end
     GameTooltip:SetOwner(menuButtonFrame, "ANCHOR_LEFT")
-    GameTooltip:AddLine("Dino Helper", 0.2, 0.82, 0.48)
+    GameTooltip:AddLine("Dino Jaeger Helper", 0.2, 0.82, 0.48)
     GameTooltip:AddLine("Linksklick: Einstellungen öffnen", 1, 1, 1)
     GameTooltip:AddLine("Rechtsklick: Sperren / Verschieben", 0.8, 0.8, 0.8)
     GameTooltip:Show()
 end
 
-function DinoHelper_OnCompartmentLeave()
+function DinoJaegerHelper_OnCompartmentLeave()
     if GameTooltip then GameTooltip:Hide() end
 end
 
@@ -1473,16 +1471,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                 if NS.UpdateTracker then NS.UpdateTracker() end
             end
         end
-        if (arg1 == "player" or arg1 == "pet" or arg1 == "target") and NS.RefreshActiveBuffButtons then
-            NS.RefreshActiveBuffButtons()
-        end
     elseif event == "PLAYER_TARGET_CHANGED" then
         combatTargetCasts["__target__"] = nil
         if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
             NS.UpdateTracker()
-        end
-        if NS.RefreshActiveBuffButtons then
-            NS.RefreshActiveBuffButtons()
         end
     elseif event == "UNIT_HEALTH" then
         if arg1 == "target" and NS.db and UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then
@@ -1498,9 +1490,6 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
     elseif event == "UNIT_PET" then
         if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
             NS.UpdateTracker()
-        end
-        if NS.RefreshActiveBuffButtons then
-            NS.RefreshActiveBuffButtons()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         if not initialized then

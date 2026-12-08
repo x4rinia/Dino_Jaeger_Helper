@@ -18,14 +18,14 @@ jobs:
       - name: Package AddOn for WowUp
         run: |
           TAG="${GITHUB_REF_NAME}"
-          STAGE="dist/Dino_Helper"
+          STAGE="dist/Dino_Jaeger_Helper"
           mkdir -p "$STAGE"
-          cp Dino_Helper.toc Core.lua Tracker.lua Options.lua README.md "$STAGE/"
-          (cd dist && zip -r "../Dino_Helper-${TAG}.zip" Dino_Helper)
+          cp Dino_Jaeger_Helper.toc Core.lua Tracker.lua Options.lua README.md "$STAGE/"
+          (cd dist && zip -r "../Dino_Jaeger_Helper-${TAG}.zip" Dino_Jaeger_Helper)
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Dino_Helper ${{ github.ref_name }}"
-          files: Dino_Helper-${{ github.ref_name }}.zip
+          name: "Dino_Jaeger_Helper ${{ github.ref_name }}"
+          files: Dino_Jaeger_Helper-${{ github.ref_name }}.zip
           generate_release_notes: true

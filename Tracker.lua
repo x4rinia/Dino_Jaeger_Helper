@@ -268,7 +268,7 @@ end
 function NS.CreateTracker()
     if trackerFrame then return end
 
-    trackerFrame = CreateFrame("Frame", "DinoHelperTrackerFrame", UIParent, BACKDROP)
+    trackerFrame = CreateFrame("Frame", "DinoJaegerHelperTrackerFrame", UIParent, BACKDROP)
     trackerFrame:SetFrameStrata("MEDIUM")
     trackerFrame:SetClampedToScreen(true)
     trackerFrame:SetMovable(true)
@@ -302,7 +302,7 @@ function NS.CreateTracker()
     hintText:SetText("Ziehen = Verschieben • Rechtsklick = Menü")
 
     -- Rote Warnung in der Bildschirmmitte, wenn kein Aspekt aktiv ist
-    aspectWarningFrame = CreateFrame("Frame", "DinoHelperAspectWarningFrame", UIParent)
+    aspectWarningFrame = CreateFrame("Frame", "DinoJaegerHelperAspectWarningFrame", UIParent)
     aspectWarningFrame:SetSize(320, 36)
     aspectWarningFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 140)
     aspectWarningFrame:SetFrameStrata("MEDIUM")
@@ -465,7 +465,7 @@ end
 function NS.CreateBreathTimer()
     if breathFrame then return end
 
-    breathFrame = CreateFrame("Frame", "DinoHelperBreathTimerFrame", UIParent)
+    breathFrame = CreateFrame("Frame", "DinoJaegerHelperBreathTimerFrame", UIParent)
     breathFrame:SetSize(72, 22)
     breathFrame:SetFrameStrata("HIGH")
     breathFrame:EnableMouse(false)
@@ -610,7 +610,7 @@ end
 function NS.CreateCombatAlert()
     if combatAlertFrame then return end
 
-    combatAlertFrame = CreateFrame("Frame", "DinoHelperCombatAlertFrame", UIParent)
+    combatAlertFrame = CreateFrame("Frame", "DinoJaegerHelperCombatAlertFrame", UIParent)
     combatAlertFrame:SetSize(160, 28)
     AnchorCombatAlertFrame()
     combatAlertFrame:SetFrameStrata("HIGH")
