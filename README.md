@@ -38,7 +38,7 @@
 - **Basis / Alle Speccs:**
   - *Schnellfeuer*, *Wutgeheul* (Wolf-Buff), Begleiter-Effekte (*Tier heilen*, *Spurt / Sturzflug*, *Panzerschild*) sowie Ziel-Effekte (*Mal des Jägers*, *Schlangenbiss*, *Vipernbiss*, *Skorpidstich*, *Erschütternder Schuss*, *Zurechtstutzen*, *Wildtier ängstigen*).
 - **Klare Farbtrennung (Hellblau / Orange):** Eigene Buffs, Falken und Begleiter-Effekte erscheinen in **Hellblau**; Stiche und Debuffs am aktuellen, lebendigen Ziel in **Orange** (Effekte von Gruppen- oder Schlachtzugsmitgliedern werden strikt ignoriert).
-- **Klare Anzeige ohne Rahmen:** Schlichter Text mit dicken Countdown-Zahlen (ohne `sek`), optionalen Zauber-Icons und automatischem Ausblenden, sobald nichts aktiv und das Fenster gesperrt ist.
+- **Klare Anzeige mit optionalem dunklem Rahmen:** Kräftige dunkle Umrandung um Buchstaben, Countdown-Zahlen (ohne `sek`) und Zauber-Icons für beste Lesbarkeit auf jedem Untergrund – per 1-Klick-Option (*„Dunkler Rahmen (Text, Zahlen & Icons)“*) gemeinsam ein- oder ausblendbar, mit automatischem Ausblenden des Trackers, sobald nichts aktiv und das Fenster gesperrt ist.
 - **Atem-Timer (Unterwasser):** Zeigt beim Tauchen automatisch die herunterzählende Restzeit dick geschrieben rechts neben Blizzards Atem-Leiste an (im Menü ein-/ausschaltbar; ab `15` orange, ab `5` rot).
 - **Rote Aspekt-Warnung (optional):** Zeigt per Haken im Menü mittig über dem Charakter **„Kein Aspekt aktiv!“** in Rot an (ausgeblendet bei Tod, Reittier oder Flug).
 - **Rote Kampf-Meldung (optional):** Zeigt per Haken im Menü (*„Meldung: Kampf“*) während des Kampfes **„Kampf“** in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es nach Kampfende sofort wieder aus.

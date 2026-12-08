@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.4"
+NS.VERSION = "1.6.5"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -97,6 +97,7 @@ NS.DEFAULTS = {
     dbVersion = NS.DB_VERSION,
     locked = false,
     showIcons = true,
+    showOutlines = true,      -- dunkler Rahmen um Zahlen, Buchstaben & Icons
     warnMissingAspect = false, -- rote Warnung in der Bildschirmmitte, wenn kein Aspekt aktiv ist
     showBreathTimer = true,    -- Restzeit in Sekunden an Blizzards Atem-Leiste (Unterwasser) anzeigen
     showCombatAlert = false,   -- rote Meldung "Kampf" mittig oben über dem Atem-Balken während des Kampfes

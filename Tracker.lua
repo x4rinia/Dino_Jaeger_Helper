@@ -49,6 +49,10 @@ local function GetLine(index)
 
     local line = CreateFrame("Frame", nil, trackerFrame)
 
+    local iconBorder = line:CreateTexture(nil, "BACKGROUND")
+    iconBorder:SetColorTexture(0, 0, 0, 0.95)
+    line.iconBorder = iconBorder
+
     local icon = line:CreateTexture(nil, "ARTWORK")
     icon:SetPoint("LEFT", line, "LEFT", 0, 0)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -190,8 +194,11 @@ function NS.UpdateTracker()
 
     local fontSize = db.fontSize or 18
     local showIcons = db.showIcons ~= false
+    local showOutlines = db.showOutlines ~= false
+    local fontFlags = showOutlines and "THICKOUTLINE" or ""
     local iconSize = math.max(14, math.floor(fontSize * 1.15))
-    local lineHeight = math.max(fontSize + 4, showIcons and (iconSize + 2) or (fontSize + 4))
+    local iconExtra = showOutlines and 4 or 2
+    local lineHeight = math.max(fontSize + 4, showIcons and (iconSize + iconExtra) or (fontSize + 4))
     local gap = 3
     local pad = db.locked and 0 or 6
 
@@ -207,22 +214,34 @@ function NS.UpdateTracker()
         line:SetHeight(lineHeight)
 
         if showIcons and entry.icon then
+            local borderSize = 2
+            line.icon:ClearAllPoints()
+            line.icon:SetPoint("LEFT", line, "LEFT", showOutlines and borderSize or 0, 0)
             line.icon:SetSize(iconSize, iconSize)
             line.icon:SetTexture(entry.icon)
             line.icon:Show()
+            if showOutlines then
+                line.iconBorder:ClearAllPoints()
+                line.iconBorder:SetPoint("TOPLEFT", line.icon, "TOPLEFT", -borderSize, borderSize)
+                line.iconBorder:SetPoint("BOTTOMRIGHT", line.icon, "BOTTOMRIGHT", borderSize, -borderSize)
+                line.iconBorder:Show()
+            else
+                line.iconBorder:Hide()
+            end
             line.text:ClearAllPoints()
-            line.text:SetPoint("LEFT", line.icon, "RIGHT", 6, 0)
+            line.text:SetPoint("LEFT", line.icon, "RIGHT", showOutlines and (borderSize + 5) or 6, 0)
         else
             line.icon:Hide()
+            line.iconBorder:Hide()
             line.text:ClearAllPoints()
             line.text:SetPoint("LEFT", line, "LEFT", 0, 0)
         end
 
-        if not pcall(line.text.SetFont, line.text, SIMPLE_FONT, fontSize, "") then
-            line.text:SetFont(STANDARD_TEXT_FONT, fontSize, "")
+        if not pcall(line.text.SetFont, line.text, SIMPLE_FONT, fontSize, fontFlags) then
+            line.text:SetFont(STANDARD_TEXT_FONT, fontSize, fontFlags)
         end
-        if not pcall(line.timeText.SetFont, line.timeText, BOLD_FONT, fontSize, "THICKOUTLINE") then
-            line.timeText:SetFont(SIMPLE_FONT, fontSize, "THICKOUTLINE")
+        if not pcall(line.timeText.SetFont, line.timeText, BOLD_FONT, fontSize, fontFlags) then
+            line.timeText:SetFont(SIMPLE_FONT, fontSize, fontFlags)
         end
         line.timeText:ClearAllPoints()
         line.timeText:SetPoint("LEFT", line.text, "RIGHT", 6, 0)
@@ -245,7 +264,8 @@ function NS.UpdateTracker()
     -- Breite sauber an den längsten Text anpassen
     for _, item in ipairs(activeLines) do
         local timeW = (item.timeText and item.timeText:IsShown()) and ((item.timeText:GetStringWidth() or 28) + 6) or 0
-        local w = (item.text:GetStringWidth() or 80) + timeW + (showIcons and (iconSize + 8) or 0) + pad * 2 + 6
+        local iconW = showIcons and (iconSize + (showOutlines and 11 or 8)) or 0
+        local w = (item.text:GetStringWidth() or 80) + timeW + iconW + pad * 2 + 8
         if w > maxWidth then maxWidth = w end
         item.line:SetWidth(maxWidth - pad * 2)
     end

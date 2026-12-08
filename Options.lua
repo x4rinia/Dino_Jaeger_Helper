@@ -4,7 +4,7 @@ local BACKDROP = BackdropTemplateMixin and "BackdropTemplate" or nil
 
 local optionsFrame
 local minimapBtn
-local chkLocked, chkShowIcons, chkShowMinimap, chkWarnAspect, chkBreathTimer, chkCombatAlert
+local chkLocked, chkShowIcons, chkShowOutlines, chkShowMinimap, chkWarnAspect, chkBreathTimer, chkCombatAlert
 local btnTestMode
 local fontSizeValueText, alphaValueText, alphaSlider
 local sec2Title
@@ -407,6 +407,7 @@ function NS.RefreshOptions()
 
     chkLocked:SetChecked(db.locked)
     chkShowIcons:SetChecked(db.showIcons ~= false)
+    chkShowOutlines:SetChecked(db.showOutlines ~= false)
     chkShowMinimap:SetChecked(not (db.minimap and db.minimap.hide))
     chkWarnAspect:SetChecked(db.warnMissingAspect and true or false)
     chkBreathTimer:SetChecked(db.showBreathTimer ~= false)
@@ -446,7 +447,7 @@ function NS.CreateOptions()
     if optionsFrame then return end
 
     optionsFrame = CreateFrame("Frame", "DinoJaegerHelperOptionsFrame", UIParent, BACKDROP)
-    optionsFrame:SetSize(412, 610)
+    optionsFrame:SetSize(412, 634)
     optionsFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     optionsFrame:SetFrameStrata("DIALOG")
     optionsFrame:SetMovable(true)
@@ -482,7 +483,7 @@ function NS.CreateOptions()
     local sec1 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
     sec1:SetPoint("TOPLEFT", optionsFrame, "TOPLEFT", 12, -38)
     sec1:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -12, -38)
-    sec1:SetHeight(182)
+    sec1:SetHeight(206)
     ApplyPanelBackdrop(sec1, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     local sec1Title = sec1:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -519,10 +520,15 @@ function NS.CreateOptions()
             NS.UpdateCombatAlert()
         end
     end, "Zeigt während des Kampfes 'Kampf' in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es bei Kampfende sofort wieder aus.")
+    chkShowOutlines = CreateCheckbox(sec1, "Dunkler Rahmen (Text, Zahlen & Icons)", 8, -98, function(val)
+        NS.db.showOutlines = val
+        NS.UpdateTracker()
+    end, "Zeigt einen kräftigen dunklen Rahmen um Buchstaben, Countdown-Zahlen und Zauber-Icons für beste Lesbarkeit an – oder blendet ihn komplett aus.")
+    chkShowOutlines:SetHitRectInsets(0, -240, 0, 0)
 
     -- Schriftgröße
     local fontLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fontLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -104)
+    fontLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -128)
     fontLabel:SetText("Schriftgröße:")
 
     local btnFontMinus = CreateFlatButton(sec1, "-", 22, 18, function()
@@ -546,7 +552,7 @@ function NS.CreateOptions()
 
     -- Intensität / Transparenz Slider (10% - 100%)
     local alphaLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    alphaLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -130)
+    alphaLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -154)
     alphaLabel:SetText("Intensität:")
 
     alphaSlider = CreateFrame("Slider", nil, sec1, BACKDROP)
