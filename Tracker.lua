@@ -133,8 +133,9 @@ function NS.UpdateAspectWarning()
     if not aspectWarningFrame or not NS.db then return end
     if NS.IsAspectMissing and NS.IsAspectMissing() then
         local size = math.max(18, (NS.db.fontSize or 18) + 4)
-        if not pcall(aspectWarningText.SetFont, aspectWarningText, SIMPLE_FONT, size, "") then
-            aspectWarningText:SetFont(STANDARD_TEXT_FONT, size, "")
+        local flags = (NS.db.showOutlines ~= false) and "THICKOUTLINE" or ""
+        if not pcall(aspectWarningText.SetFont, aspectWarningText, SIMPLE_FONT, size, flags) then
+            aspectWarningText:SetFont(STANDARD_TEXT_FONT, size, flags)
         end
         aspectWarningFrame:SetAlpha(NS.db.alpha or 1.0)
         aspectWarningFrame:Show()
@@ -323,22 +324,24 @@ function NS.CreateTracker()
 
     -- Rote Warnung in der Bildschirmmitte, wenn kein Aspekt aktiv ist
     aspectWarningFrame = CreateFrame("Frame", "DinoJaegerHelperAspectWarningFrame", UIParent)
-    aspectWarningFrame:SetSize(320, 36)
+    aspectWarningFrame:SetSize(460, 48)
     aspectWarningFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 140)
     aspectWarningFrame:SetFrameStrata("MEDIUM")
     aspectWarningFrame:EnableMouse(false)
     aspectWarningFrame:Hide()
 
     aspectWarningText = aspectWarningFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    if not pcall(aspectWarningText.SetFont, aspectWarningText, SIMPLE_FONT, 22, "") then
-        aspectWarningText:SetFont(STANDARD_TEXT_FONT, 22, "")
+    if not pcall(aspectWarningText.SetFont, aspectWarningText, SIMPLE_FONT, 22, "THICKOUTLINE") then
+        aspectWarningText:SetFont(STANDARD_TEXT_FONT, 22, "THICKOUTLINE")
     end
     aspectWarningText:SetPoint("CENTER", aspectWarningFrame, "CENTER", 0, 0)
     aspectWarningText:SetJustifyH("CENTER")
+    aspectWarningText:SetWordWrap(false)
     aspectWarningText:SetShadowOffset(1, -1)
     aspectWarningText:SetShadowColor(0, 0, 0, 0.9)
     aspectWarningText:SetTextColor(1.0, 0.22, 0.22)
     aspectWarningText:SetText("Kein Aspekt aktiv!")
+    aspectWarningFrame.text = aspectWarningText
 
     NS.ApplyTrackerPosition()
 end
@@ -436,6 +439,10 @@ local function RenderBreathText()
         breathFrame:Hide()
         breathFrame:SetScript("OnUpdate", nil)
         return
+    end
+    local flags = (NS.db and NS.db.showOutlines == false) and "" or "THICKOUTLINE"
+    if not pcall(breathText.SetFont, breathText, BOLD_FONT, 16, flags) then
+        breathText:SetFont(SIMPLE_FONT, 16, flags)
     end
     local secs = math.max(0, math.ceil(rem))
     breathText:SetText(tostring(secs))
@@ -656,6 +663,10 @@ function NS.UpdateCombatAlert()
     local inFight = NS.testMode or (NS.IsPlayerInCombat and NS.IsPlayerInCombat())
     if enabled and inFight then
         AnchorCombatAlertFrame()
+        local flags = (NS.db.showOutlines ~= false) and "THICKOUTLINE" or ""
+        if not pcall(combatAlertText.SetFont, combatAlertText, BOLD_FONT, 22, flags) then
+            combatAlertText:SetFont(SIMPLE_FONT, 22, flags)
+        end
         if not combatAlertFrame:IsShown() then
             combatPulseTime = 0
             combatAlertFrame:SetAlpha(1.0)

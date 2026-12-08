@@ -447,7 +447,7 @@ function NS.CreateOptions()
     if optionsFrame then return end
 
     optionsFrame = CreateFrame("Frame", "DinoJaegerHelperOptionsFrame", UIParent, BACKDROP)
-    optionsFrame:SetSize(412, 634)
+    optionsFrame:SetSize(412, 656)
     optionsFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     optionsFrame:SetFrameStrata("DIALOG")
     optionsFrame:SetMovable(true)
@@ -483,7 +483,7 @@ function NS.CreateOptions()
     local sec1 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
     sec1:SetPoint("TOPLEFT", optionsFrame, "TOPLEFT", 12, -38)
     sec1:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -12, -38)
-    sec1:SetHeight(206)
+    sec1:SetHeight(158)
     ApplyPanelBackdrop(sec1, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     local sec1Title = sec1:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -494,41 +494,25 @@ function NS.CreateOptions()
         NS.db.locked = val
         NS.UpdateTracker()
     end, "Sperrt das Tracker-Fenster gegen versehentliches Verschieben. Ist nichts aktiv, bleibt es komplett unsichtbar. Entsperrt kannst du es frei mit der Maus ziehen.")
-    chkShowIcons = CreateCheckbox(sec1, "Icons anzeigen", 190, -26, function(val)
+    chkShowIcons = CreateCheckbox(sec1, "Icons anzeigen", 196, -26, function(val)
         NS.db.showIcons = val
         NS.UpdateTracker()
     end, "Zeigt das passende Zauber-Icon links neben jedem aktiven Effekt an.")
-    chkShowMinimap = CreateCheckbox(sec1, "Minimap-Button anzeigen", 8, -50, function(val)
+    chkShowMinimap = CreateCheckbox(sec1, "Minimap-Button anzeigen", 8, -49, function(val)
         NS.db.minimap.hide = not val
         NS.UpdateMinimapButton()
     end, "Blendet den Falken-Button an der Minimap ein oder aus. Das Menü bleibt jederzeit über /djh erreichbar.")
-    chkWarnAspect = CreateCheckbox(sec1, "Warnung: Aspekt fehlt", 190, -50, function(val)
-        NS.db.warnMissingAspect = val
-        NS.UpdateAspectWarning()
-    end, "Zeigt eine rote Warnung 'Kein Aspekt aktiv!' mittig über deinem Charakter an, solange kein Aspekt aktiv ist (ausgeblendet bei Tod, Reittier oder Flug).")
-    chkBreathTimer = CreateCheckbox(sec1, "Atem-Timer (Unterwasser)", 8, -74, function(val)
-        NS.db.showBreathTimer = val
-        if val and NS.SyncBreathTimer then
-            NS.SyncBreathTimer()
-        elseif NS.UpdateBreathTimer then
-            NS.UpdateBreathTimer()
-        end
-    end, "Zeigt beim Tauchen automatisch die verbleibende Atemzeit in dicker Schrift rechts neben Blizzards Atem-Leiste an (ab 15 orange, ab 5 rot).")
-    chkCombatAlert = CreateCheckbox(sec1, "Meldung: Kampf", 190, -74, function(val)
-        NS.db.showCombatAlert = val
-        if NS.UpdateCombatAlert then
-            NS.UpdateCombatAlert()
-        end
-    end, "Zeigt während des Kampfes 'Kampf' in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es bei Kampfende sofort wieder aus.")
-    chkShowOutlines = CreateCheckbox(sec1, "Dunkler Rahmen (Text, Zahlen & Icons)", 8, -98, function(val)
+    chkShowOutlines = CreateCheckbox(sec1, "Dunkler Rahmen", 196, -49, function(val)
         NS.db.showOutlines = val
         NS.UpdateTracker()
-    end, "Zeigt einen kräftigen dunklen Rahmen um Buchstaben, Countdown-Zahlen und Zauber-Icons für beste Lesbarkeit an – oder blendet ihn komplett aus.")
-    chkShowOutlines:SetHitRectInsets(0, -240, 0, 0)
+        if NS.UpdateBreathTimer then
+            NS.UpdateBreathTimer()
+        end
+    end, "Zeigt einen kräftigen dunklen Rahmen um Buchstaben, Countdown-Zahlen, Zauber-Icons sowie Warnungen ('Kein Aspekt aktiv!', 'Kampf') an – oder blendet ihn für alle gemeinsam aus.")
 
     -- Schriftgröße
     local fontLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fontLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -128)
+    fontLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -78)
     fontLabel:SetText("Schriftgröße:")
 
     local btnFontMinus = CreateFlatButton(sec1, "-", 22, 18, function()
@@ -552,7 +536,7 @@ function NS.CreateOptions()
 
     -- Intensität / Transparenz Slider (10% - 100%)
     local alphaLabel = sec1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    alphaLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -154)
+    alphaLabel:SetPoint("TOPLEFT", sec1, "TOPLEFT", 10, -103)
     alphaLabel:SetText("Intensität:")
 
     alphaSlider = CreateFrame("Slider", nil, sec1, BACKDROP)
@@ -599,11 +583,41 @@ function NS.CreateOptions()
     btnResetPos:SetPoint("BOTTOMRIGHT", sec1, "BOTTOMRIGHT", -10, 8)
     AttachTooltip(btnResetPos, "Position zurücksetzen", "Setzt das Tracker-Fenster auf die Standardposition neben deinem Charakter zurück.")
 
-    -- Bereich 2: Überwachte Effekte (nur aus Jäger-Liste, max. 10)
+    -- Bereich 2: Optionale Warnungen & Anzeigen (alle 3 optionalen Extras zusammen)
+    local secExtras = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
+    secExtras:SetPoint("TOPLEFT", sec1, "BOTTOMLEFT", 0, -8)
+    secExtras:SetPoint("TOPRIGHT", sec1, "BOTTOMRIGHT", 0, -8)
+    secExtras:SetHeight(78)
+    ApplyPanelBackdrop(secExtras, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
+
+    local secExtrasTitle = secExtras:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    secExtrasTitle:SetPoint("TOPLEFT", secExtras, "TOPLEFT", 10, -8)
+    secExtrasTitle:SetText("|cff33d17aOptionale Warnungen & Anzeigen|r")
+
+    chkWarnAspect = CreateCheckbox(secExtras, "Warnung: Aspekt fehlt", 8, -26, function(val)
+        NS.db.warnMissingAspect = val
+        NS.UpdateAspectWarning()
+    end, "Zeigt eine rote Warnung 'Kein Aspekt aktiv!' mittig über deinem Charakter an, solange kein Aspekt aktiv ist (ausgeblendet bei Tod, Reittier oder Flug).")
+    chkCombatAlert = CreateCheckbox(secExtras, "Meldung: Kampf", 196, -26, function(val)
+        NS.db.showCombatAlert = val
+        if NS.UpdateCombatAlert then
+            NS.UpdateCombatAlert()
+        end
+    end, "Zeigt während des Kampfes 'Kampf' in Rot leicht pulsierend direkt über deinem Charakterfenster an und blendet es bei Kampfende sofort wieder aus.")
+    chkBreathTimer = CreateCheckbox(secExtras, "Atem-Timer (Unterwasser)", 8, -49, function(val)
+        NS.db.showBreathTimer = val
+        if val and NS.SyncBreathTimer then
+            NS.SyncBreathTimer()
+        elseif NS.UpdateBreathTimer then
+            NS.UpdateBreathTimer()
+        end
+    end, "Zeigt beim Tauchen automatisch die verbleibende Atemzeit in dicker Schrift rechts neben Blizzards Atem-Leiste an (ab 15 orange, ab 5 rot).")
+
+    -- Bereich 3: Überwachte Effekte (nur aus Jäger-Liste, max. 10)
     local sec2 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
-    sec2:SetPoint("TOPLEFT", sec1, "BOTTOMLEFT", 0, -8)
-    sec2:SetPoint("TOPRIGHT", sec1, "BOTTOMRIGHT", 0, -8)
-    sec2:SetHeight(156)
+    sec2:SetPoint("TOPLEFT", secExtras, "BOTTOMLEFT", 0, -8)
+    sec2:SetPoint("TOPRIGHT", secExtras, "BOTTOMRIGHT", 0, -8)
+    sec2:SetHeight(146)
     ApplyPanelBackdrop(sec2, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     sec2Title = sec2:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -619,11 +633,11 @@ function NS.CreateOptions()
     buffListContent:SetHeight(1)
     scrollFrame:SetScrollChild(buffListContent)
 
-    -- Bereich 3: Jäger-Liste (1-Klick hinzufügen, alle Speccs, scrollbar)
+    -- Bereich 4: Jäger-Liste (1-Klick hinzufügen, alle Speccs, scrollbar)
     local sec3 = CreateFrame("Frame", nil, optionsFrame, BACKDROP)
     sec3:SetPoint("TOPLEFT", sec2, "BOTTOMLEFT", 0, -8)
     sec3:SetPoint("TOPRIGHT", sec2, "BOTTOMRIGHT", 0, -8)
-    sec3:SetHeight(188)
+    sec3:SetHeight(184)
     ApplyPanelBackdrop(sec3, 0.09, 0.11, 0.15, 0.9, 0.18, 0.22, 0.28, 0.9)
 
     local sec3Title = sec3:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
