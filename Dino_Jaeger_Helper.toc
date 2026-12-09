@@ -4,7 +4,7 @@
 ## Notes-deDE: Einfacher, verschiebbarer Buff-Tracker neben dem Charakter für WoW Forever (Falken-Buffs & eigene Buffs).
 ## Notes-enUS: Simple movable buff tracker next to your character for WoW Forever (Hawk buffs & custom buffs).
 ## Author: X4rinia und Dino
-## Version: 1.7.1
+## Version: 1.7.2
 ## SavedVariables: DinoJaegerHelperDB
 ## AddonCompartmentFunc: DinoJaegerHelper_OnCompartmentClick
 ## AddonCompartmentFuncOnEnter: DinoJaegerHelper_OnCompartmentEnter
