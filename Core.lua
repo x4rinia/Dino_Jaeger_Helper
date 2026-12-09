@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.0"
+NS.VERSION = "1.7.1"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -1962,7 +1962,6 @@ SafeRegister("ADDON_LOADED")
 SafeRegister("PLAYER_ENTERING_WORLD")
 SafeRegister("PLAYER_TOTEM_UPDATE")
 SafeRegister("UNIT_SPELLCAST_SUCCEEDED")
-SafeRegister("COMBAT_LOG_EVENT_UNFILTERED")
 SafeRegister("UNIT_AURA")
 SafeRegister("PLAYER_TARGET_CHANGED")
 SafeRegister("UNIT_HEALTH")
@@ -2139,91 +2138,6 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         if NS.HasEnabledCustomBuffs() then
             if arg1 == "player" or arg1 == "pet" or arg1 == "target" then
                 if NS.UpdateTracker then NS.UpdateTracker() end
-            end
-        end
-    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
-        if NS.db and CombatLogGetCurrentEventInfo then
-            local ok, _, subevent, _, sourceGUID, _, _, _, destGUID, _, _, _, spellId, spellName = pcall(CombatLogGetCurrentEventInfo)
-            if ok and not IsSecret(subevent, sourceGUID, destGUID) and IsLocalPlayerGUID(sourceGUID) then
-                local safeName = (type(spellName) == "string" and not IsSecret(spellName)) and spellName or nil
-                if not safeName and type(spellId) == "number" and not IsSecret(spellId) then
-                    safeName = castIdToName[spellId]
-                end
-                if safeName and safeName ~= "" then
-                    local lowerKey = string.lower(safeName)
-                    local keysToCheck = { destGUID, "__target__" }
-                    if subevent == "SPELL_MISSED" or subevent == "RANGE_MISSED" then
-                        local changed = false
-                        for _, tKey in ipairs(keysToCheck) do
-                            local map = tKey and combatTargetCasts[tKey]
-                            local c = map and map[lowerKey]
-                            if c then
-                                if not c.confirmed then
-                                    map[lowerKey] = nil
-                                    changed = true
-                                elseif c.pendingRefresh then
-                                    c.pendingRefresh = nil
-                                    changed = true
-                                end
-                            end
-                        end
-                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
-                    elseif subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_AURA_REFRESH" then
-                        local now = GetTime()
-                        local changed = false
-                        local matchedExisting = false
-                        for _, tKey in ipairs(keysToCheck) do
-                            local map = tKey and combatTargetCasts[tKey]
-                            local c = map and map[lowerKey]
-                            if c then
-                                matchedExisting = true
-                                if not c.confirmed and now <= (c.pendingUntil or 0) then
-                                    c.confirmed = true
-                                    c.expirationTime = now + (c.duration or 0)
-                                    changed = true
-                                elseif c.pendingRefresh and now <= (c.pendingRefresh.pendingUntil or 0) then
-                                    c.expirationTime = now + (c.pendingRefresh.duration or c.duration or 0)
-                                    c.pendingRefresh = nil
-                                    changed = true
-                                end
-                            end
-                        end
-                        if not matchedExisting and destGUID and destGUID == GetCurrentTargetKey() and NS.db.buffs then
-                            local fakeAura = { name = safeName, spellId = spellId }
-                            for _, cfg in ipairs(NS.db.buffs) do
-                                if cfg.enabled and IsEnemyConfig(cfg) and MatchesEntry(fakeAura, cfg.query) then
-                                    local dur = ResolveSpellDuration(safeName)
-                                    if dur and dur > 0 then
-                                        combatTargetCasts[destGUID] = combatTargetCasts[destGUID] or {}
-                                        combatTargetCasts[destGUID][lowerKey] = {
-                                            name = safeName,
-                                            spellId = spellId,
-                                            icon = NS.ResolveSpellIcon(safeName),
-                                            duration = dur,
-                                            castTime = now,
-                                            expirationTime = now + dur,
-                                            confirmed = true,
-                                            auraInstanceID = nil,
-                                        }
-                                        changed = true
-                                    end
-                                    break
-                                end
-                            end
-                        end
-                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
-                    elseif subevent == "SPELL_AURA_REMOVED" then
-                        local changed = false
-                        for _, tKey in ipairs(keysToCheck) do
-                            local map = tKey and combatTargetCasts[tKey]
-                            if map and map[lowerKey] then
-                                map[lowerKey] = nil
-                                changed = true
-                            end
-                        end
-                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
-                    end
-                end
             end
         end
     elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" or event == "PLAYER_MOUNT_DISPLAY_CHANGED" then
