@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.8"
+NS.VERSION = "1.6.9"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -429,6 +429,54 @@ local function RecordCombatCastAura(spellName, spellId, icon)
     }
 end
 
+local function SnapshotTargetOwnDebuffs()
+    local count = 0
+    local ids = {}
+    local hasAllIds = true
+    local sawSecret = false
+    if not UnitExists("target") then
+        return 0, ids, true, false
+    end
+    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
+    if getByIndex then
+        for i = 1, 40 do
+            local ok, aura = pcall(getByIndex, "target", i, "HARMFUL|PLAYER")
+            if not ok then
+                sawSecret = true
+                hasAllIds = false
+                break
+            end
+            if not aura then break end
+            count = count + 1
+            if IsSecret(aura) then
+                sawSecret = true
+                hasAllIds = false
+            else
+                if aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID) then
+                    ids[aura.auraInstanceID] = true
+                else
+                    hasAllIds = false
+                end
+                if aura.name == nil or IsSecret(aura.name) then
+                    sawSecret = true
+                end
+            end
+        end
+    elseif UnitAura then
+        hasAllIds = false
+        for i = 1, 40 do
+            local ok, name = pcall(UnitAura, "target", i, "HARMFUL|PLAYER")
+            if not ok then sawSecret = true; break end
+            if not name then break end
+            count = count + 1
+            if IsSecret(name) then
+                sawSecret = true
+            end
+        end
+    end
+    return count, ids, hasAllIds, sawSecret
+end
+
 local function RecordCombatTargetCast(spellName, spellId, icon)
     if type(spellName) ~= "string" or spellName == "" then return end
     if not UnitExists("target") then return end
@@ -441,15 +489,151 @@ local function RecordCombatTargetCast(spellName, spellId, icon)
     local now = GetTime()
     local resolvedIcon = icon or NS.ResolveSpellIcon(spellName)
     NoteSpellMeta(spellName, resolvedIcon, dur, spellId)
+    local baseCount, baseIDs, baseHasAllIds = SnapshotTargetOwnDebuffs()
     combatTargetCasts[targetKey] = combatTargetCasts[targetKey] or {}
-    combatTargetCasts[targetKey][string.lower(spellName)] = {
-        name = spellName,
-        spellId = spellId,
-        icon = resolvedIcon,
-        duration = dur,
-        expirationTime = now + dur,
-        castTime = now,
-    }
+    local lowerName = string.lower(spellName)
+    local existing = combatTargetCasts[targetKey][lowerName]
+    if existing and existing.confirmed and (existing.expirationTime or 0) > now then
+        existing.pendingRefresh = {
+            castTime = now,
+            pendingUntil = now + 1.8,
+            duration = dur,
+            baselineCount = baseCount,
+            baselineIDs = baseIDs,
+            baselineHasAllIds = baseHasAllIds,
+        }
+    else
+        combatTargetCasts[targetKey][lowerName] = {
+            name = spellName,
+            spellId = spellId,
+            icon = resolvedIcon,
+            duration = dur,
+            castTime = now,
+            expirationTime = now + dur,
+            confirmed = false,
+            pendingUntil = now + 1.8,
+            baselineCount = baseCount,
+            baselineIDs = baseIDs,
+            baselineHasAllIds = baseHasAllIds,
+            auraInstanceID = nil,
+        }
+    end
+end
+
+local function ConfirmOrPruneTargetCasts(updateInfo)
+    if not UnitExists("target") then return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then return end
+    if (UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")) then return end
+    local targetKey = GetCurrentTargetKey()
+    local map = targetKey and combatTargetCasts[targetKey]
+    if not map then return end
+
+    local now = GetTime()
+    local curCount, curIDs, curHasAllIds, curSawSecret = SnapshotTargetOwnDebuffs()
+
+    local updatedIDs = {}
+    if type(updateInfo) == "table" and not IsSecret(updateInfo) then
+        local okU, rawUpdated = pcall(function() return updateInfo.updatedAuraInstanceIDs end)
+        if okU and type(rawUpdated) == "table" and not IsSecret(rawUpdated) then
+            for _, uid in ipairs(rawUpdated) do
+                if uid ~= nil and not IsSecret(uid) then
+                    updatedIDs[uid] = true
+                end
+            end
+        end
+    end
+
+    local claimedIDs = {}
+    local pendingEntries = {}
+    local refreshEntries = {}
+
+    for k, entry in pairs(map) do
+        if entry.confirmed then
+            if (entry.expirationTime or 0) <= now then
+                map[k] = nil
+            elseif curCount == 0 and not curSawSecret then
+                map[k] = nil
+            elseif entry.auraInstanceID ~= nil and curHasAllIds and not curIDs[entry.auraInstanceID] then
+                map[k] = nil
+            else
+                if entry.auraInstanceID ~= nil then
+                    claimedIDs[entry.auraInstanceID] = true
+                end
+                if entry.pendingRefresh then
+                    if now > (entry.pendingRefresh.pendingUntil or 0) then
+                        entry.pendingRefresh = nil
+                    else
+                        refreshEntries[#refreshEntries + 1] = entry
+                    end
+                end
+            end
+        else
+            if now > (entry.pendingUntil or 0) then
+                map[k] = nil
+            else
+                pendingEntries[#pendingEntries + 1] = entry
+            end
+        end
+    end
+
+    -- Pass 2: Offene frische Ziel-Zauber anhand neu erschienener eigener Debuffs bestätigen
+    table.sort(pendingEntries, function(a, b)
+        return (a.castTime or 0) < (b.castTime or 0)
+    end)
+    for _, entry in ipairs(pendingEntries) do
+        local newId = nil
+        if curHasAllIds and entry.baselineHasAllIds then
+            for uid in pairs(curIDs) do
+                if not claimedIDs[uid] and not (entry.baselineIDs and entry.baselineIDs[uid]) then
+                    newId = uid
+                    break
+                end
+            end
+        end
+        if newId ~= nil then
+            entry.confirmed = true
+            entry.auraInstanceID = newId
+            entry.expirationTime = now + (entry.duration or 0)
+            claimedIDs[newId] = true
+        elseif (not curHasAllIds or not entry.baselineHasAllIds) and curCount > (entry.baselineCount or 0) then
+            entry.confirmed = true
+            entry.expirationTime = now + (entry.duration or 0)
+        end
+    end
+
+    -- Pass 3: Offene Erneuerungen bestätigter Ziel-Debuffs bestätigen
+    for _, entry in ipairs(refreshEntries) do
+        local pr = entry.pendingRefresh
+        if pr then
+            local confirmedRefresh = false
+            local newId = nil
+            if entry.auraInstanceID ~= nil and updatedIDs[entry.auraInstanceID] then
+                confirmedRefresh = true
+            elseif curHasAllIds and pr.baselineHasAllIds then
+                for uid in pairs(curIDs) do
+                    if not claimedIDs[uid] and not (pr.baselineIDs and pr.baselineIDs[uid]) then
+                        newId = uid
+                        confirmedRefresh = true
+                        break
+                    end
+                end
+            elseif (not curHasAllIds or not pr.baselineHasAllIds) and curSawSecret and curCount >= (pr.baselineCount or 0) then
+                confirmedRefresh = true
+            end
+            if confirmedRefresh then
+                entry.expirationTime = now + (pr.duration or entry.duration or 0)
+                if newId ~= nil then
+                    entry.auraInstanceID = newId
+                    claimedIDs[newId] = true
+                end
+                entry.pendingRefresh = nil
+            end
+        end
+    end
+
+    if next(map) == nil then
+        combatTargetCasts[targetKey] = nil
+    end
 end
 
 -- Laufende Falken-Liste für den Kampf (fängt Secret-Values in WoW 12.0 / Forever ab)
@@ -1211,9 +1395,14 @@ function NS.GetActiveDisplayEntries()
     for tKey, map in pairs(combatTargetCasts) do
         local anyLeft = false
         for k, c in pairs(map) do
-            if (c.expirationTime or 0) <= now then
+            if not c.confirmed and now > (c.pendingUntil or 0) then
+                map[k] = nil
+            elseif (c.expirationTime or 0) <= now then
                 map[k] = nil
             else
+                if c.pendingRefresh and now > (c.pendingRefresh.pendingUntil or 0) then
+                    c.pendingRefresh = nil
+                end
                 anyLeft = true
             end
         end
@@ -1278,7 +1467,7 @@ function NS.GetActiveDisplayEntries()
 
     -- Gegner-Auren: NUR aktuelles Ziel ("target"), lebendig, nicht in Gruppe/Raid!
     -- Strikt nur eigene Debuffs/Stiche – niemals von Gruppenmitgliedern!
-    local enemyAuras, sawTargetSecret = {}, false
+    local enemyAuras, sawTargetSecret, sawOwnTargetSecret = {}, false, false
     local currentTargetKey = nil
     local targetIsLiveEnemy = false
 
@@ -1291,7 +1480,10 @@ function NS.GetActiveDisplayEntries()
         local seenPerUnit = {}
 
         local ownHarm, sOwn = NS.ScanUnitAuras("target", "HARMFUL|PLAYER")
-        if sOwn then sawTargetSecret = true end
+        if sOwn then
+            sawTargetSecret = true
+            sawOwnTargetSecret = true
+        end
         for _, a in ipairs(ownHarm) do
             local k = tostring(a.auraInstanceID or string.lower(a.name or ""))
             if not seenPerUnit[k] then
@@ -1340,6 +1532,11 @@ function NS.GetActiveDisplayEntries()
                     seenNames[lowerName] = true
                     local castMap = isEnemyEntry and (currentTargetKey and combatTargetCasts[currentTargetKey]) or combatCastAuras
                     if castMap and castMap[lowerName] then
+                        castMap[lowerName].confirmed = true
+                        castMap[lowerName].pendingRefresh = nil
+                        if aura.auraInstanceID ~= nil then
+                            castMap[lowerName].auraInstanceID = aura.auraInstanceID
+                        end
                         if aura.expirationTime and aura.expirationTime > now then
                             castMap[lowerName].expirationTime = aura.expirationTime
                         end
@@ -1432,21 +1629,19 @@ function NS.GetActiveDisplayEntries()
             -- Kampf-Fallback über UNIT_SPELLCAST_SUCCEEDED:
             if IsEnemyConfig(cfg) then
                 -- Stiche / Gegner-DoTs NUR anzeigen, wenn das betreffende Ziel gerade anvisiert ist
-                if targetIsLiveEnemy and currentTargetKey and combatTargetCasts[currentTargetKey] then
-                    local allowTargetFallback = InCombatLockdown() or sawTargetSecret
+                -- und der Debuff tatsächlich am Ziel bestätigt wurde (nie bei Immun/Widerstanden/Verfehlt!)
+                if targetIsLiveEnemy and currentTargetKey and combatTargetCasts[currentTargetKey] and sawOwnTargetSecret then
                     for k, cast in pairs(combatTargetCasts[currentTargetKey]) do
-                        if (cast.expirationTime or 0) > now and not seenNames[k] and MatchesEntry(cast, cfg.query) then
-                            if allowTargetFallback or (now - (cast.castTime or 0)) < 1.5 then
-                                seenNames[k] = true
-                                entries[#entries + 1] = {
-                                    name = cast.name,
-                                    icon = cast.icon or NS.ResolveSpellIcon(cast.name),
-                                    expirationTime = cast.expirationTime,
-                                    duration = cast.duration or 0,
-                                    isHawk = false,
-                                    isEnemy = true,
-                                }
-                            end
+                        if cast.confirmed and (cast.expirationTime or 0) > now and not seenNames[k] and MatchesEntry(cast, cfg.query) then
+                            seenNames[k] = true
+                            entries[#entries + 1] = {
+                                name = cast.name,
+                                icon = cast.icon or NS.ResolveSpellIcon(cast.name),
+                                expirationTime = cast.expirationTime,
+                                duration = cast.duration or 0,
+                                isHawk = false,
+                                isEnemy = true,
+                            }
                         end
                     end
                 end
@@ -1737,6 +1932,7 @@ SafeRegister("ADDON_LOADED")
 SafeRegister("PLAYER_ENTERING_WORLD")
 SafeRegister("PLAYER_TOTEM_UPDATE")
 SafeRegister("UNIT_SPELLCAST_SUCCEEDED")
+SafeRegister("COMBAT_LOG_EVENT_UNFILTERED")
 SafeRegister("UNIT_AURA")
 SafeRegister("PLAYER_TARGET_CHANGED")
 SafeRegister("UNIT_HEALTH")
@@ -1907,10 +2103,72 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             if NS.db.warnMissingAspect and NS.UpdateAspectWarning then
                 NS.UpdateAspectWarning()
             end
+        elseif arg1 == "target" then
+            ConfirmOrPruneTargetCasts(arg2)
         end
         if NS.HasEnabledCustomBuffs() then
             if arg1 == "player" or arg1 == "pet" or arg1 == "target" then
                 if NS.UpdateTracker then NS.UpdateTracker() end
+            end
+        end
+    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
+        if NS.db and CombatLogGetCurrentEventInfo then
+            local ok, _, subevent, _, sourceGUID, _, _, _, destGUID, _, _, _, spellId, spellName = pcall(CombatLogGetCurrentEventInfo)
+            if ok and not IsSecret(subevent, sourceGUID, destGUID) and IsLocalPlayerGUID(sourceGUID) then
+                local safeName = (type(spellName) == "string" and not IsSecret(spellName)) and spellName or nil
+                if not safeName and type(spellId) == "number" and not IsSecret(spellId) then
+                    safeName = castIdToName[spellId]
+                end
+                if safeName and safeName ~= "" then
+                    local lowerKey = string.lower(safeName)
+                    local keysToCheck = { destGUID, "__target__" }
+                    if subevent == "SPELL_MISSED" or subevent == "RANGE_MISSED" then
+                        local changed = false
+                        for _, tKey in ipairs(keysToCheck) do
+                            local map = tKey and combatTargetCasts[tKey]
+                            local c = map and map[lowerKey]
+                            if c then
+                                if not c.confirmed then
+                                    map[lowerKey] = nil
+                                    changed = true
+                                elseif c.pendingRefresh then
+                                    c.pendingRefresh = nil
+                                    changed = true
+                                end
+                            end
+                        end
+                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
+                    elseif subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_AURA_REFRESH" then
+                        local now = GetTime()
+                        local changed = false
+                        for _, tKey in ipairs(keysToCheck) do
+                            local map = tKey and combatTargetCasts[tKey]
+                            local c = map and map[lowerKey]
+                            if c then
+                                if not c.confirmed and now <= (c.pendingUntil or 0) then
+                                    c.confirmed = true
+                                    c.expirationTime = now + (c.duration or 0)
+                                    changed = true
+                                elseif c.pendingRefresh and now <= (c.pendingRefresh.pendingUntil or 0) then
+                                    c.expirationTime = now + (c.pendingRefresh.duration or c.duration or 0)
+                                    c.pendingRefresh = nil
+                                    changed = true
+                                end
+                            end
+                        end
+                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
+                    elseif subevent == "SPELL_AURA_REMOVED" then
+                        local changed = false
+                        for _, tKey in ipairs(keysToCheck) do
+                            local map = tKey and combatTargetCasts[tKey]
+                            if map and map[lowerKey] then
+                                map[lowerKey] = nil
+                                changed = true
+                            end
+                        end
+                        if changed and NS.UpdateTracker then NS.UpdateTracker() end
+                    end
+                end
             end
         end
     elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" or event == "PLAYER_MOUNT_DISPLAY_CHANGED" then
@@ -1919,6 +2177,9 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
     elseif event == "PLAYER_TARGET_CHANGED" then
         combatTargetCasts["__target__"] = nil
+        lastKnownCache["target:HARMFUL|PLAYER"] = nil
+        lastKnownCache["target:HARMFUL"] = nil
+        lastKnownCache["target:HELPFUL"] = nil
         if NS.db and NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
             NS.UpdateTracker()
         end
