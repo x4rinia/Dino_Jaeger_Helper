@@ -4,7 +4,7 @@
 
 **Dino Jaeger Helper** ist ein leichtgewichtiges, rahmenloses HUD direkt neben deinem Charakter für **WoW Forever** (`Interface: 16001`) – mit dicken, gut lesbaren Countdown-Zahlen für deine beschworenen Falken, eigenen Buffs, Begleiter-Effekte, Ziel-Debuffs/Stiche über **alle Jäger-Spezialisierungen** hinweg sowie einem optionalen Unterwasser-Atem-Timer.
 
-![Dino Jaeger Helper Screenshot](screenshot_v166.jpg)
+![Dino Jaeger Helper Screenshot](screenshot_v175.jpg)
 
 ---
 
