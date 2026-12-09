@@ -34,10 +34,14 @@
 - **Treffsicherheit (MM):**
   - *Heckenschützenschuss* (Reichweiten-Buff), *Schneller Tod*, *Rasche Erholung*, *Streuschuss* (am Ziel).
 - **Überleben (SV):**
-  - *Abschreckung*, *Streichertritt* (Tempo-Buff), *Beute aufspüren* (Mungobiss-Proc), *Aufschlitzende Schläge* (Mungobiss-Blutung am Ziel), *Gegenangriff* (Festhalten am Ziel), *Stich des Flügeldrachen*.
+  - *Abschreckung*, *Streichertritt* (Tempo-Buff), *Beute aufspüren* (Mungobiss-Proc), *Aufschlitzende Schläge* (Mungobiss-Blutung am Ziel), *Gegenangriff* (Festhalten am Ziel), *Einfangen* (Fallen-Festhalten am Ziel), *Stich des Flügeldrachen*.
 - **Basis / Alle Speccs:**
-  - *Schnellfeuer*, *Wutgeheul* (Wolf-Buff), Begleiter-Effekte (*Tier heilen*, *Spurt / Sturzflug*, *Panzerschild*) sowie Ziel-Effekte (*Mal des Jägers*, *Schlangenbiss*, *Vipernbiss*, *Skorpidstich*, *Erschütternder Schuss*, *Zurechtstutzen*, *Wildtier ängstigen*).
-- **Klare Farbtrennung (Hellblau / Orange):** Eigene Buffs, Falken und Begleiter-Effekte erscheinen in **Hellblau**; Stiche und Debuffs am aktuellen, lebendigen Ziel in **Orange** (Effekte von Gruppen- oder Schlachtzugsmitgliedern werden strikt ignoriert).
+  - *Schnellfeuer*, *Wutgeheul* (Wolf-Buff), Begleiter-Effekte (*Tier heilen*, *Spurt / Sturzflug*, *Panzerschild*) sowie Ziel-Effekte (*Mal des Jägers*, *Schlangenbiss*, *Vipernbiss*, *Skorpidstich*, *Erschütternder Schuss*, *Zurechtstutzen*, *Eiskältefalle*, *Wildtier ängstigen*).
+- **Klare Farbtrennung (Hellblau / Orange / Gelb):**
+  - **Hellblau:** Eigene Buffs, Falken und Begleiter-Effekte.
+  - **Orange:** Stiche, Blutungen, Markierung und Verlangsamungen am aktuellen, lebendigen Ziel.
+  - **Gelb:** Alles, was den Gegner **außer Gefecht** setzt (*Eiskältefalle*, *Einschüchterung*, *Streuschuss*, *Stich des Flügeldrachen*, *Wildtier ängstigen*, *Gegenangriff*, *Einfangen*).
+  - Ziel-Timer starten erst, wenn der Effekt wirklich am Ziel landet (kein Fehl-Timer bei *Immun*, *Widerstanden*, *Verfehlt* oder beim bloßen Ablegen einer Falle); Effekte anderer Spieler werden strikt ignoriert.
 - **Klare Anzeige mit optionalem dunklem Rahmen:** Kräftige dunkle Umrandung um Buchstaben, Countdown-Zahlen (ohne `sek`), Zauber-Icons sowie HUD-Meldungen (*„Kein Aspekt aktiv!“*, *„Kampf“*, Atem-Timer) für beste Lesbarkeit auf jedem Untergrund – per 1-Klick-Option (*„Dunkler Rahmen (Text, Zahlen & Icons)“*) gemeinsam ein- oder ausblendbar, mit automatischem Ausblenden des Trackers, sobald nichts aktiv und das Fenster gesperrt ist.
 - **Atem-Timer (Unterwasser):** Zeigt beim Tauchen automatisch die herunterzählende Restzeit dick geschrieben rechts neben Blizzards Atem-Leiste an (im Menü ein-/ausschaltbar; ab `15` orange, ab `5` rot).
 - **Rote Aspekt-Warnung (optional):** Zeigt per Haken im Menü mittig über dem Charakter **„Kein Aspekt aktiv!“** in Rot an (ausgeblendet bei Tod, Reittier oder Flug).

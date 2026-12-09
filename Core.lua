@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.6.9"
+NS.VERSION = "1.7.0"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -40,23 +40,24 @@ NS.HUNTER_PRESETS = {
     { q = "Tödliche Aspekte",        src = "player", dur = 12,  icon = 132152, spec = "bm",    aliases = { "Schnellschüsse", "Schnelle Schläge", "Quick Shots", "Quick Strikes" }, noCastFallback = true, desc = "+30% Angriffstempo-Proc durch Aspekt des Falken / Wildtiers (12 Sek.)" },
     { q = "Zorn des Wildtiers",      src = "pet",    dur = 18,  icon = 132127, spec = "bm",    desc = "Begleiter-Enrage mit erhöhtem Schaden (18 Sek.)" },
     { q = "Raserei",                 src = "pet",    dur = 8,   icon = 132183, spec = "bm",    aliases = { "Frenzy" }, noCastFallback = true, desc = "+30% Begleiter-Angriffstempo nach kritischem Treffer (8 Sek.)" },
-    { q = "Einschüchterung",         src = "target", dur = 3,   icon = 132111, spec = "bm",    noCastFallback = true, desc = "Betäubung am aktuellen Ziel durch deinen Begleiter (3 Sek.)" },
+    { q = "Einschüchterung",         src = "target", dur = 3,   icon = 132111, spec = "bm",    isCC = true, noCastFallback = true, desc = "Betäubung am aktuellen Ziel durch deinen Begleiter (3 Sek., außer Gefecht)" },
 
     -- Treffsicherheit (Marksmanship)
     { q = "Heckenschützenschuss",    src = "player", dur = 10,  icon = 132222, spec = "mm",    aliases = { "Heckenschütze", "Sniper Shot" }, desc = "+10m Reichweite für deine nächsten 3 Schüsse (10 Sek.)" },
     { q = "Schneller Tod",           src = "player", dur = 20,  icon = 132205, spec = "mm",    aliases = { "Rapid Killing" }, noCastFallback = true, desc = "+20% Schaden für die nächste Schussfähigkeit nach einem Kill (20 Sek.)" },
     { q = "Rasche Erholung",         src = "player", dur = 15,  icon = 132206, spec = "mm",    aliases = { "Schnelle Erholung", "Rapid Recuperation" }, noCastFallback = true, desc = "Manaregeneration läuft nach Schlangenbiss während des Wirkens weiter (15 Sek.)" },
-    { q = "Streuschuss",             src = "target", dur = 4,   icon = 132153, spec = "mm",    desc = "Orientierungslosigkeit am aktuellen Ziel (4 Sek.)" },
+    { q = "Streuschuss",             src = "target", dur = 4,   icon = 132153, spec = "mm",    isCC = true, desc = "Orientierungslosigkeit am aktuellen Ziel (4 Sek., außer Gefecht)" },
 
     -- Überleben (Survival)
     { q = "Abschreckung",            src = "player", dur = 10,  icon = 132369, spec = "sv",    desc = "+25% Ausweichen- und Parierchance (10 Sek.)" },
     { q = "Streichertritt",          src = "player", dur = 3,   icon = 132294, spec = "sv",    aliases = { "Strider Kick" }, desc = "+30% Bewegungstempo nach Streichertritt (3 Sek.)" },
     { q = "Beute aufspüren",         src = "player", dur = 10,  icon = 132163, spec = "sv",    aliases = { "Beute entblößen", "Expose Prey" }, noCastFallback = true, desc = "Proc-Fenster für Mungobiss gegen Ziele mit Mal des Jägers (10 Sek.)" },
     { q = "Aufschlitzende Schläge",  src = "target", dur = 21,  icon = 132155, spec = "sv",    aliases = { "Aufschlitzen", "Lacerating Strikes" }, noCastFallback = true, desc = "Blutungseffekt durch Mungobiss am aktuellen Ziel (21 Sek.)" },
-    { q = "Gegenangriff",            src = "target", dur = 5,   icon = 132336, spec = "sv",    desc = "Bewegungsunfähigkeit am aktuellen Ziel nach Parieren (5 Sek.)" },
-    { q = "Stich des Flügeldrachen", src = "target", dur = 12,  icon = 135125, spec = "sv",    desc = "Schlaf- bzw. DoT-Stich am aktuellen Ziel (12 Sek.)" },
+    { q = "Gegenangriff",            src = "target", dur = 5,   icon = 132336, spec = "sv",    isCC = true, desc = "Bewegungsunfähigkeit am aktuellen Ziel nach Parieren (5 Sek., außer Gefecht)" },
+    { q = "Einfangen",               src = "target", dur = 5,   icon = 136100, spec = "sv",    isCC = true, aliases = { "Entrapment" }, noCastFallback = true, allowUnknownSource = true, desc = "Hält das aktuelle Ziel durch Fallen bewegungsunfähig fest (5 Sek., außer Gefecht)" },
+    { q = "Stich des Flügeldrachen", src = "target", dur = 12,  icon = 135125, spec = "sv",    isCC = true, desc = "Schlaf- bzw. DoT-Stich am aktuellen Ziel (12 Sek., außer Gefecht)" },
 
-    -- Basis / Alle Speccs (Spieler, Begleiter & Stiche/Ziel-Debuffs)
+    -- Basis / Alle Speccs (Spieler, Begleiter & Ziel-Debuffs)
     { q = "Schnellfeuer",            src = "player", dur = 15,  icon = 132208, spec = "basis", desc = "+40% Distanzangriffstempo (15 Sek.)" },
     { q = "Wutgeheul",               src = "player", dur = 10,  icon = 132242, spec = "basis", aliases = { "Furious Howl" }, noCastFallback = true, desc = "Angriffskraft-Buff deines Wolf-Begleiters für den nächsten Angriff (10 Sek.)" },
     { q = "Tier heilen",             src = "pet",    dur = 15,  icon = 132179, spec = "basis", desc = "Heilung über Zeit auf deinem Begleiter (15 Sek.)" },
@@ -68,7 +69,8 @@ NS.HUNTER_PRESETS = {
     { q = "Skorpidstich",            src = "target", dur = 20,  icon = 132169, spec = "basis", desc = "Verringert Stärke und Beweglichkeit des aktuellen Ziels (20 Sek.)" },
     { q = "Erschütternder Schuss",   src = "target", dur = 4,   icon = 135860, spec = "basis", desc = "Verlangsamung (inkl. Betäubungs-Proc) am aktuellen Ziel (4 Sek.)" },
     { q = "Zurechtstutzen",          src = "target", dur = 10,  icon = 132309, spec = "basis", desc = "Nahkampf-Verlangsamung (inkl. Festsetzen-Proc) am aktuellen Ziel (10 Sek.)" },
-    { q = "Wildtier ängstigen",      src = "target", dur = 20,  icon = 132118, spec = "basis", desc = "Furcht-Effekt auf einem Wildtier-Ziel (bis 20 Sek.)" },
+    { q = "Eiskältefalle",           src = "target", dur = 20,  icon = 135834, spec = "basis", isCC = true, aliases = { "Eiskältefalleneffekt", "Freezing Trap", "Freezing Trap Effect" }, noCastFallback = true, allowUnknownSource = true, desc = "Friert das aktuelle Ziel ein (außer Gefecht – läuft erst, wenn der Gegner wirklich eingefroren ist)" },
+    { q = "Wildtier ängstigen",      src = "target", dur = 20,  icon = 132118, spec = "basis", isCC = true, desc = "Furcht-Effekt auf einem Wildtier-Ziel (bis 20 Sek., außer Gefecht)" },
 }
 
 -- Klassen-Kennung des Spielers (z. B. "HUNTER")
@@ -89,9 +91,10 @@ function NS.GetClassPresets()
     return NS.HUNTER_PRESETS
 end
 
--- Feste Farben: Hellblau für gute eigene/Begleiter-Sachen, Orange für böse Sachen am Gegner
+-- Feste Farben: Hellblau für eigene/Begleiter/Falken, Orange für Ziel-DoTs/Stiche/Slows, Gelb für Außer-Gefecht (CC)
 NS.COLOR_GOOD  = { r = 0.45, g = 0.85, b = 1.00 }
 NS.COLOR_ENEMY = { r = 1.00, g = 0.58, b = 0.15 }
+NS.COLOR_CC    = { r = 1.00, g = 0.88, b = 0.22 }
 
 NS.DEFAULTS = {
     dbVersion = NS.DB_VERSION,
@@ -400,6 +403,18 @@ local function IsEnemyConfig(cfg)
         end
     end
     return false
+end
+
+local function IsCCConfig(cfg)
+    if not cfg or type(cfg.query) ~= "string" or cfg.query == "" then return false end
+    local p = NS.FindHunterPreset(cfg.query)
+    return (p and p.isCC) and true or false
+end
+
+local function AllowsUnknownSourceConfig(cfg)
+    if not cfg or type(cfg.query) ~= "string" or cfg.query == "" then return false end
+    local p = NS.FindHunterPreset(cfg.query)
+    return (p and p.allowUnknownSource) and true or false
 end
 
 local function GetCurrentTargetKey()
@@ -1336,6 +1351,7 @@ function NS.GetTestDisplayEntries()
                             previewRemaining = 12,
                             isHawk = true,
                             isEnemy = false,
+                            isCC = false,
                         }
                         entries[#entries + 1] = {
                             name = "Falke",
@@ -1344,6 +1360,7 @@ function NS.GetTestDisplayEntries()
                             previewRemaining = 17,
                             isHawk = true,
                             isEnemy = false,
+                            isCC = false,
                         }
                     end
                 else
@@ -1354,6 +1371,7 @@ function NS.GetTestDisplayEntries()
                         previewRemaining = 10 + ((idx * 4) % 15),
                         isHawk = false,
                         isEnemy = IsEnemyConfig(cfg),
+                        isCC = IsCCConfig(cfg),
                     }
                 end
             end
@@ -1363,9 +1381,9 @@ function NS.GetTestDisplayEntries()
     if #entries == 0 then
         local hawkIcon = NS.ResolveSpellIcon("Falke beschwören")
         entries = {
-            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 12, isHawk = true, isEnemy = false },
-            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 17, isHawk = true, isEnemy = false },
-            { name = "Schlangenbiss", icon = NS.ResolveSpellIcon("Schlangenbiss"), isPreview = true, previewRemaining = 15, isHawk = false, isEnemy = true },
+            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 12, isHawk = true, isEnemy = false, isCC = false },
+            { name = "Falke", icon = hawkIcon, isPreview = true, previewRemaining = 17, isHawk = true, isEnemy = false, isCC = false },
+            { name = "Schlangenbiss", icon = NS.ResolveSpellIcon("Schlangenbiss"), isPreview = true, previewRemaining = 15, isHawk = false, isEnemy = true, isCC = false },
         }
     end
 
@@ -1467,7 +1485,7 @@ function NS.GetActiveDisplayEntries()
 
     -- Gegner-Auren: NUR aktuelles Ziel ("target"), lebendig, nicht in Gruppe/Raid!
     -- Strikt nur eigene Debuffs/Stiche – niemals von Gruppenmitgliedern!
-    local enemyAuras, sawTargetSecret, sawOwnTargetSecret = {}, false, false
+    local enemyAuras, unknownSourceEnemyAuras, sawTargetSecret, sawOwnTargetSecret = {}, {}, false, false
     local currentTargetKey = nil
     local targetIsLiveEnemy = false
 
@@ -1497,13 +1515,20 @@ function NS.GetActiveDisplayEntries()
         local allHarm, sAll = NS.ScanUnitAuras("target", "HARMFUL")
         if sAll then sawTargetSecret = true end
         for _, a in ipairs(allHarm) do
+            local k = tostring(a.auraInstanceID or string.lower(a.name or ""))
             if a.isMine then
-                local k = tostring(a.auraInstanceID or string.lower(a.name or ""))
                 if not seenPerUnit[k] then
                     seenPerUnit[k] = true
                     a.unitGUID = currentTargetKey
                     a.isEnemy = true
                     enemyAuras[#enemyAuras + 1] = a
+                end
+            elseif not a.sourceKnown then
+                if not seenPerUnit[k] then
+                    seenPerUnit[k] = true
+                    a.unitGUID = currentTargetKey
+                    a.isEnemy = true
+                    unknownSourceEnemyAuras[#unknownSourceEnemyAuras + 1] = a
                 end
             end
         end
@@ -1551,6 +1576,7 @@ function NS.GetActiveDisplayEntries()
                         duration = aura.duration or 0,
                         isHawk = false,
                         isEnemy = isEnemyEntry and true or false,
+                        isCC = IsCCConfig(cfg),
                     }
                 end
             end
@@ -1604,6 +1630,9 @@ function NS.GetActiveDisplayEntries()
             end
             if src == "target" or src == "any" then
                 TryMatchList(enemyAuras, cfg, true)
+                if AllowsUnknownSourceConfig(cfg) then
+                    TryMatchList(unknownSourceEnemyAuras, cfg, true)
+                end
             end
             -- Auch aktive Nicht-Falken-Totems am Boden mitprüfen
             if src == "totem" or src == "any" then
@@ -1641,6 +1670,7 @@ function NS.GetActiveDisplayEntries()
                                 duration = cast.duration or 0,
                                 isHawk = false,
                                 isEnemy = true,
+                                isCC = IsCCConfig(cfg),
                             }
                         end
                     end
@@ -2141,10 +2171,12 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                     elseif subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_AURA_REFRESH" then
                         local now = GetTime()
                         local changed = false
+                        local matchedExisting = false
                         for _, tKey in ipairs(keysToCheck) do
                             local map = tKey and combatTargetCasts[tKey]
                             local c = map and map[lowerKey]
                             if c then
+                                matchedExisting = true
                                 if not c.confirmed and now <= (c.pendingUntil or 0) then
                                     c.confirmed = true
                                     c.expirationTime = now + (c.duration or 0)
@@ -2153,6 +2185,29 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                                     c.expirationTime = now + (c.pendingRefresh.duration or c.duration or 0)
                                     c.pendingRefresh = nil
                                     changed = true
+                                end
+                            end
+                        end
+                        if not matchedExisting and destGUID and destGUID == GetCurrentTargetKey() and NS.db.buffs then
+                            local fakeAura = { name = safeName, spellId = spellId }
+                            for _, cfg in ipairs(NS.db.buffs) do
+                                if cfg.enabled and IsEnemyConfig(cfg) and MatchesEntry(fakeAura, cfg.query) then
+                                    local dur = ResolveSpellDuration(safeName)
+                                    if dur and dur > 0 then
+                                        combatTargetCasts[destGUID] = combatTargetCasts[destGUID] or {}
+                                        combatTargetCasts[destGUID][lowerKey] = {
+                                            name = safeName,
+                                            spellId = spellId,
+                                            icon = NS.ResolveSpellIcon(safeName),
+                                            duration = dur,
+                                            castTime = now,
+                                            expirationTime = now + dur,
+                                            confirmed = true,
+                                            auraInstanceID = nil,
+                                        }
+                                        changed = true
+                                    end
+                                    break
                                 end
                             end
                         end

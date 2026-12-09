@@ -205,6 +205,7 @@ function NS.UpdateTracker()
 
     local goodCol  = NS.COLOR_GOOD  or { r = 0.45, g = 0.85, b = 1.00 }
     local enemyCol = NS.COLOR_ENEMY or { r = 1.00, g = 0.58, b = 0.15 }
+    local ccCol    = NS.COLOR_CC    or { r = 1.00, g = 0.88, b = 0.22 }
 
     local maxWidth = db.locked and 120 or 185
 
@@ -247,7 +248,7 @@ function NS.UpdateTracker()
         line.timeText:ClearAllPoints()
         line.timeText:SetPoint("LEFT", line.text, "RIGHT", 6, 0)
 
-        local col = entry.isEnemy and enemyCol or goodCol
+        local col = entry.isCC and ccCol or (entry.isEnemy and enemyCol or goodCol)
         line.text:SetTextColor(col.r, col.g, col.b)
         line.timeText:SetTextColor(col.r, col.g, col.b)
 

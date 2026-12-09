@@ -267,8 +267,13 @@ local function RefreshTrackedBuffList()
             NS.UpdateTracker()
         end)
 
-        local srcTag = NS.SOURCE_LABELS[item.source or "any"] or "Alle"
-        row.nameTxt:SetText(string.format("%s  |cff8899aa(%s)|r", item.query or "", srcTag))
+        local p = NS.FindHunterPreset and NS.FindHunterPreset(item.query)
+        if p and p.isCC then
+            row.nameTxt:SetText(string.format("%s  |cffffe038(Außer Gefecht)|r", item.query or ""))
+        else
+            local srcTag = NS.SOURCE_LABELS[item.source or "any"] or "Alle"
+            row.nameTxt:SetText(string.format("%s  |cff8899aa(%s)|r", item.query or "", srcTag))
+        end
 
         row.delBtn:SetScript("OnClick", function()
             NS.RemoveTrackedBuff(i)
@@ -304,6 +309,7 @@ end
 local SOURCE_COLORS = {
     totem  = "|cff73d9ff",
     target = "|cffff9426",
+    cc     = "|cffffe038",
     pet    = "|cff73d9ff",
     player = "|cff73d9ff",
     any    = "|cffdddddd",
@@ -321,7 +327,11 @@ local function GetOrCreateQuickAddButton(index)
         GameTooltip:AddLine(self.fullName, 1, 1, 1)
         local specLabel = (NS.SPEC_LABELS and NS.SPEC_LABELS[self.specKey or "basis"]) or "Basis"
         local srcLabel = (NS.SOURCE_LABELS and NS.SOURCE_LABELS[self.srcKey or "any"]) or "Alle"
-        GameTooltip:AddLine("Specc: " .. specLabel .. "  •  Quelle: " .. srcLabel, 0.7, 0.82, 0.9)
+        if self.isCC then
+            GameTooltip:AddLine("Specc: " .. specLabel .. "  •  Quelle: Gegner (Außer Gefecht)", 1.0, 0.88, 0.22)
+        else
+            GameTooltip:AddLine("Specc: " .. specLabel .. "  •  Quelle: " .. srcLabel, 0.7, 0.82, 0.9)
+        end
         if self.presetDesc and self.presetDesc ~= "" then
             GameTooltip:AddLine(self.presetDesc, 0.92, 0.92, 0.92, true)
         end
@@ -337,11 +347,12 @@ local function GetOrCreateQuickAddButton(index)
 end
 
 local function FillQuickButton(btn, preset)
-    local col = SOURCE_COLORS[preset.src] or SOURCE_COLORS.any
+    local col = preset.isCC and SOURCE_COLORS.cc or (SOURCE_COLORS[preset.src] or SOURCE_COLORS.any)
     btn.label:SetText(col .. "+ " .. ShortenUTF8(preset.q, 14) .. "|r")
     btn.fullName = preset.q
     btn.srcKey = preset.src
     btn.specKey = preset.spec
+    btn.isCC = preset.isCC and true or false
     btn.presetDesc = preset.desc
     btn:SetScript("OnClick", function()
         local ok, info = NS.AddTrackedBuff(preset.q, preset.src)
@@ -646,10 +657,10 @@ function NS.CreateOptions()
 
     local filterDefs = {
         { key = "all",   label = "Alle",       w = 52, tip = "Zeigt zuverlässig trackbare Fähigkeiten aller Jäger-Spezialisierungen." },
-        { key = "basis", label = "Basis",      w = 60, tip = "Grundfähigkeiten, Begleiter-Buffs und Stiche für alle Speccs." },
+        { key = "basis", label = "Basis",      w = 60, tip = "Grundfähigkeiten, Begleiter-Buffs, Stiche und Eiskältefalle für alle Speccs." },
         { key = "bm",    label = "Tierherr.",  w = 82, tip = "Tierherrschafts-Fähigkeiten wie Falke beschwören, Tödliche Aspekte, Raserei und Einschüchterung." },
         { key = "mm",    label = "Treffsich.", w = 82, tip = "Treffsicherheits-Fähigkeiten wie Heckenschützenschuss, Schneller Tod, Rasche Erholung und Streuschuss." },
-        { key = "sv",    label = "Überleben",  w = 80, tip = "Überlebens-Fähigkeiten wie Abschreckung, Streichertritt, Beute aufspüren und Aufschlitzende Schläge." },
+        { key = "sv",    label = "Überleben",  w = 80, tip = "Überlebens-Fähigkeiten wie Abschreckung, Streichertritt, Beute aufspüren, Aufschlitzende Schläge und Einfangen." },
     }
     local filterX = 10
     for _, fd in ipairs(filterDefs) do
@@ -675,7 +686,7 @@ function NS.CreateOptions()
 
     local legend = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     legend:SetPoint("BOTTOMLEFT", sec3, "BOTTOMLEFT", 10, 7)
-    legend:SetText("|cff73d9ffHellblau|r = Eigene / Begleiter / Falken   •   |cffff9426Orange|r = Ziel-Effekte")
+    legend:SetText("|cff73d9ffHellblau|r = Eigene/Pet  •  |cffff9426Orange|r = Ziel  •  |cffffe038Gelb|r = Außer Gefecht")
 
     quickAddEmptyText = sec3:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     quickAddEmptyText:SetPoint("CENTER", presetScrollFrame, "CENTER", 0, 0)
