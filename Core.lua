@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.3"
+NS.VERSION = "1.7.4"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -272,7 +272,8 @@ local FREEZING_TRAP_SPELL_DURATIONS = {
 
 local armedFreezingTrap = nil
 local targetHarmfulBaseline = {}
-local lastNonTrapPlayerCastTime = 0
+local lastUntrackedEnemyCastTime = 0
+local recentPlayerCasts = {}
 
 local function ClearExpiredArmedTrap(now)
     if armedFreezingTrap and (now or GetTime()) > (armedFreezingTrap.expiresAt or 0) then
@@ -375,7 +376,7 @@ local function NoteWatchedSpellIDs()
             if ok and type(info) == "table" and not IsSecret(info.spellID, info.name, info.iconID) then
                 if info.spellID and info.name then
                     NoteSpellMeta(info.name, info.iconID, nil, info.spellID)
-                    if isAspect and type(info.spellID) == "number" then
+                    if (isAspect or IsAspectNameOrId(info.name, info.spellID)) and type(info.spellID) == "number" then
                         ASPECT_SPELL_IDS[info.spellID] = true
                     end
                 end
@@ -384,7 +385,7 @@ local function NoteWatchedSpellIDs()
             local ok, n, _, icon, _, _, _, id = pcall(GetSpellInfo, key)
             if ok and n and id and not IsSecret(n, icon, id) then
                 NoteSpellMeta(n, icon, nil, id)
-                if isAspect and type(id) == "number" then
+                if (isAspect or IsAspectNameOrId(n, id)) and type(id) == "number" then
                     ASPECT_SPELL_IDS[id] = true
                 end
             end
@@ -408,6 +409,14 @@ local function NoteWatchedSpellIDs()
                         LearnQuery(alias, false)
                     end
                 end
+            end
+        end
+    end
+    if GetActionInfo then
+        for slot = 1, 120 do
+            local okA, aType, id = pcall(GetActionInfo, slot)
+            if okA and aType == "spell" and type(id) == "number" and not IsSecret(id) then
+                LearnQuery(id, false)
             end
         end
     end
@@ -494,6 +503,9 @@ local function ResolveSpellDuration(spellName)
 end
 
 local combatTargetCasts = {}
+local lastReadableTargetKey = nil
+local prevTargetAuraSnapshot = {}
+local recentTargetAdded = {}
 
 local function IsEnemyConfig(cfg)
     if not cfg then return false end
@@ -527,9 +539,10 @@ local function GetCurrentTargetKey()
     if (UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")) then return nil end
     local okG, guid = pcall(UnitGUID, "target")
     if okG and type(guid) == "string" and guid ~= "" and not IsSecret(guid) then
+        lastReadableTargetKey = guid
         return guid
     end
-    return "__target__"
+    return lastReadableTargetKey or "__target__"
 end
 
 local function RecordCombatCastAura(spellName, spellId, icon)
@@ -672,6 +685,38 @@ local function RecordTargetTrapBaseline(targetKey)
     }
 end
 
+local function RecordRecentTargetAdditions(targetKey, curOwnIDs, curAllIDs, now, suppressAdditions)
+    if not targetKey then return end
+    local prev = prevTargetAuraSnapshot[targetKey]
+    if not suppressAdditions and prev then
+        local recent = recentTargetAdded[targetKey]
+        if not recent then
+            recent = { own = {}, all = {} }
+            recentTargetAdded[targetKey] = recent
+        end
+        for uid, ts in pairs(recent.own) do
+            if (now - ts) > 0.6 then recent.own[uid] = nil end
+        end
+        for uid, ts in pairs(recent.all) do
+            if (now - ts) > 0.6 then recent.all[uid] = nil end
+        end
+        for uid in pairs(curOwnIDs) do
+            if not prev.ownIDs[uid] and not recent.own[uid] then
+                recent.own[uid] = now
+            end
+        end
+        for uid in pairs(curAllIDs) do
+            if not prev.allIDs[uid] and not recent.all[uid] then
+                recent.all[uid] = now
+            end
+        end
+    end
+    local ownCopy, allCopy = {}, {}
+    for uid in pairs(curOwnIDs) do ownCopy[uid] = true end
+    for uid in pairs(curAllIDs) do allCopy[uid] = true end
+    prevTargetAuraSnapshot[targetKey] = { ownIDs = ownCopy, allIDs = allCopy }
+end
+
 local function RecordCombatTargetCast(spellName, spellId, icon)
     if type(spellName) ~= "string" or spellName == "" then return end
     if not UnitExists("target") then return end
@@ -684,19 +729,63 @@ local function RecordCombatTargetCast(spellName, spellId, icon)
     local now = GetTime()
     local resolvedIcon = icon or NS.ResolveSpellIcon(spellName)
     NoteSpellMeta(spellName, resolvedIcon, dur, spellId)
-    local baseCount, baseIDs, baseHasAllIds = SnapshotTargetOwnDebuffs()
+    local baseCount, baseIDs, baseHasAllIds, baseSawSecret = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER")
+    local baseAllCount, baseAllIDs, baseAllHasAllIds, baseAllSawSecret, baseAllMeta = SnapshotTargetDebuffsByFilter("HARMFUL")
     combatTargetCasts[targetKey] = combatTargetCasts[targetKey] or {}
+
+    local claimed = {}
+    for _, ex in pairs(combatTargetCasts[targetKey]) do
+        if ex.confirmed and ex.auraInstanceID ~= nil then
+            claimed[ex.auraInstanceID] = true
+        end
+    end
+
+    local recent = recentTargetAdded[targetKey]
+    local matchedRecentId, matchedFromAll = nil, false
+    if recent then
+        for uid, ts in pairs(recent.own) do
+            if (now - ts) <= 0.45 and baseIDs[uid] and not claimed[uid] then
+                matchedRecentId = uid
+                recent.own[uid] = nil
+                recent.all[uid] = nil
+                break
+            end
+        end
+        if matchedRecentId == nil and baseCount == 0 and not baseSawSecret and baseAllSawSecret then
+            for uid, ts in pairs(recent.all) do
+                local m = baseAllMeta and baseAllMeta[uid]
+                local nameOk = (not m or not m.name) and true or MatchesEntry(m, spellName)
+                if (now - ts) <= 0.45 and baseAllIDs[uid] and not claimed[uid] and not (m and m.isForeignPlayer) and nameOk then
+                    matchedRecentId = uid
+                    matchedFromAll = true
+                    recent.all[uid] = nil
+                    break
+                end
+            end
+        end
+    end
+
     local lowerName = string.lower(spellName)
     local existing = combatTargetCasts[targetKey][lowerName]
     if existing and existing.confirmed and (existing.expirationTime or 0) > now then
-        existing.pendingRefresh = {
-            castTime = now,
-            pendingUntil = now + 1.8,
-            duration = dur,
-            baselineCount = baseCount,
-            baselineIDs = baseIDs,
-            baselineHasAllIds = baseHasAllIds,
-        }
+        if matchedRecentId ~= nil then
+            existing.expirationTime = now + dur
+            existing.auraInstanceID = matchedRecentId
+            existing.usesAllHarmfulPool = matchedFromAll or existing.usesAllHarmfulPool
+            existing.pendingRefresh = nil
+        else
+            existing.pendingRefresh = {
+                castTime = now,
+                pendingUntil = now + 1.8,
+                duration = dur,
+                baselineCount = baseCount,
+                baselineIDs = baseIDs,
+                baselineHasAllIds = baseHasAllIds,
+                baselineAllCount = baseAllCount,
+                baselineAllIDs = baseAllIDs,
+                baselineAllHasAllIds = baseAllHasAllIds,
+            }
+        end
     else
         combatTargetCasts[targetKey][lowerName] = {
             name = spellName,
@@ -705,12 +794,16 @@ local function RecordCombatTargetCast(spellName, spellId, icon)
             duration = dur,
             castTime = now,
             expirationTime = now + dur,
-            confirmed = false,
+            confirmed = (matchedRecentId ~= nil),
             pendingUntil = now + 1.8,
             baselineCount = baseCount,
             baselineIDs = baseIDs,
             baselineHasAllIds = baseHasAllIds,
-            auraInstanceID = nil,
+            baselineAllCount = baseAllCount,
+            baselineAllIDs = baseAllIDs,
+            baselineAllHasAllIds = baseAllHasAllIds,
+            auraInstanceID = matchedRecentId,
+            usesAllHarmfulPool = matchedFromAll,
         }
     end
 end
@@ -726,42 +819,40 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
 
     local map = combatTargetCasts[targetKey]
     local hasArmedTrap = (armedFreezingTrap ~= nil and IsFreezingTrapEnabled())
+
+    local curCount, curIDs, curHasAllIds, curSawSecret, curOwnMeta = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER")
+    local curAllCount, curAllIDs, curAllHasAllIds, curAllSawSecret, curAllMeta = SnapshotTargetDebuffsByFilter("HARMFUL")
+    RecordRecentTargetAdditions(targetKey, curIDs, curAllIDs, now, isTargetChange)
+
     if not map and not hasArmedTrap then
         return
     end
 
-    local curCount, curIDs, curHasAllIds, curSawSecret, curOwnMeta = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER")
-
-    local needAllHarmful = hasArmedTrap
-    if not needAllHarmful and map then
-        for _, entry in pairs(map) do
-            if entry.usesAllHarmfulPool or entry.allowUnknownSource then
-                needAllHarmful = true
-                break
-            end
-        end
-    end
-
-    local curAllCount, curAllIDs, curAllHasAllIds, curAllSawSecret, curAllMeta = 0, {}, true, false, {}
     local curOwnCCIDs, curOwnCCMeta, sawOwnCCSecret = {}, {}, false
     local curAllCCIDs, curAllCCMeta, sawAllCCSecret = {}, {}, false
-    if needAllHarmful then
-        curAllCount, curAllIDs, curAllHasAllIds, curAllSawSecret, curAllMeta = SnapshotTargetDebuffsByFilter("HARMFUL")
-        if hasArmedTrap then
-            local _, oCCIDs, _, oCCSec, oCCMeta = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER|CROWD_CONTROL")
-            curOwnCCIDs, curOwnCCMeta, sawOwnCCSecret = oCCIDs, oCCMeta, oCCSec
-            local _, aCCIDs, _, aCCSec, aCCMeta = SnapshotTargetDebuffsByFilter("HARMFUL|CROWD_CONTROL")
-            curAllCCIDs, curAllCCMeta, sawAllCCSecret = aCCIDs, aCCMeta, aCCSec
-        end
+    if hasArmedTrap then
+        local _, oCCIDs, _, oCCSec, oCCMeta = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER|CROWD_CONTROL")
+        curOwnCCIDs, curOwnCCMeta, sawOwnCCSecret = oCCIDs, oCCMeta, oCCSec
+        local _, aCCIDs, _, aCCSec, aCCMeta = SnapshotTargetDebuffsByFilter("HARMFUL|CROWD_CONTROL")
+        curAllCCIDs, curAllCCMeta, sawAllCCSecret = aCCIDs, aCCMeta, aCCSec
     end
 
     local updatedIDs = {}
+    local addedIDs = {}
     if type(updateInfo) == "table" and not IsSecret(updateInfo) then
         local okU, rawUpdated = pcall(function() return updateInfo.updatedAuraInstanceIDs end)
         if okU and type(rawUpdated) == "table" and not IsSecret(rawUpdated) then
             for _, uid in ipairs(rawUpdated) do
                 if uid ~= nil and not IsSecret(uid) then
                     updatedIDs[uid] = true
+                end
+            end
+        end
+        local okA, rawAdded = pcall(function() return updateInfo.addedAuras end)
+        if okA and type(rawAdded) == "table" and not IsSecret(rawAdded) then
+            for _, a in ipairs(rawAdded) do
+                if type(a) == "table" and not IsSecret(a) and a.auraInstanceID ~= nil and not IsSecret(a.auraInstanceID) then
+                    addedIDs[a.auraInstanceID] = true
                 end
             end
         end
@@ -774,7 +865,9 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
     if map then
         for k, entry in pairs(map) do
             if entry.confirmed then
-                local useAll = entry.usesAllHarmfulPool or (entry.allowUnknownSource and not entry.auraInstanceID)
+                local useAll = entry.usesAllHarmfulPool
+                    or (entry.allowUnknownSource and not entry.auraInstanceID)
+                    or (curCount == 0 and not curSawSecret and curAllSawSecret and entry.auraInstanceID ~= nil and curAllIDs[entry.auraInstanceID] and true or false)
                 local poolCount = useAll and curAllCount or curCount
                 local poolSawSecret = useAll and curAllSawSecret or curSawSecret
                 local poolHasAllIds = useAll and curAllHasAllIds or curHasAllIds
@@ -811,7 +904,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             return (a.castTime or 0) < (b.castTime or 0)
         end)
         for _, entry in ipairs(pendingEntries) do
-            local newId = nil
+            local newId, usedAll = nil, false
             if curHasAllIds and entry.baselineHasAllIds then
                 for uid in pairs(curIDs) do
                     if not claimedIDs[uid] and not (entry.baselineIDs and entry.baselineIDs[uid]) then
@@ -820,9 +913,21 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                     end
                 end
             end
+            if newId == nil and curCount == 0 and not curSawSecret and curAllSawSecret and curAllHasAllIds and entry.baselineAllHasAllIds then
+                for uid in pairs(curAllIDs) do
+                    local m = curAllMeta and curAllMeta[uid]
+                    local nameOk = (not m or not m.name) and true or MatchesEntry(m, entry.name)
+                    if not claimedIDs[uid] and not (entry.baselineAllIDs and entry.baselineAllIDs[uid]) and not (m and m.isForeignPlayer) and nameOk then
+                        newId = uid
+                        usedAll = true
+                        break
+                    end
+                end
+            end
             if newId ~= nil then
                 entry.confirmed = true
                 entry.auraInstanceID = newId
+                entry.usesAllHarmfulPool = usedAll or entry.usesAllHarmfulPool
                 entry.expirationTime = now + (entry.duration or 0)
                 claimedIDs[newId] = true
             elseif (not curHasAllIds or not entry.baselineHasAllIds) and curCount > (entry.baselineCount or 0) then
@@ -836,13 +941,23 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             local pr = entry.pendingRefresh
             if pr then
                 local confirmedRefresh = false
-                local newId = nil
+                local newId, usedAll = nil, false
                 if entry.auraInstanceID ~= nil and updatedIDs[entry.auraInstanceID] then
                     confirmedRefresh = true
                 elseif curHasAllIds and pr.baselineHasAllIds then
                     for uid in pairs(curIDs) do
                         if not claimedIDs[uid] and not (pr.baselineIDs and pr.baselineIDs[uid]) then
                             newId = uid
+                            confirmedRefresh = true
+                            break
+                        end
+                    end
+                elseif entry.usesAllHarmfulPool and curAllHasAllIds and pr.baselineAllHasAllIds then
+                    for uid in pairs(curAllIDs) do
+                        local m = curAllMeta and curAllMeta[uid]
+                        if not claimedIDs[uid] and not (pr.baselineAllIDs and pr.baselineAllIDs[uid]) and not (m and m.isForeignPlayer) then
+                            newId = uid
+                            usedAll = true
                             confirmedRefresh = true
                             break
                         end
@@ -854,6 +969,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                     entry.expirationTime = now + (pr.duration or entry.duration or 0)
                     if newId ~= nil then
                         entry.auraInstanceID = newId
+                        entry.usesAllHarmfulPool = usedAll or entry.usesAllHarmfulPool
                         claimedIDs[newId] = true
                     end
                     entry.pendingRefresh = nil
@@ -903,13 +1019,13 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             end
         end
 
-        -- Priorität 3: Neue eigene Secret-Aura bei UNIT_AURA ohne frischen Nicht-Fallen-Cast
-        if matchedTrapId == nil and not isTargetChange and #pendingEntries == 0 and (now - lastNonTrapPlayerCastTime) > 1.5 and curSawSecret then
+        -- Priorität 3: Neue eigene Secret-Aura bei UNIT_AURA ohne frischen unüberwachten Gegner-Cast
+        if matchedTrapId == nil and not isTargetChange and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 and curSawSecret then
             matchedTrapId = FindFreshTrapID(curIDs, curOwnMeta, prevBase and prevBase.ownIDs, false)
         end
 
-        -- Priorität 4: Solo im Kampf – neue HARMFUL-Secret-Aura (Magie, kein fremder Spieler) ohne frischen Cast
-        if matchedTrapId == nil and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastNonTrapPlayerCastTime) > 1.5 and curAllSawSecret then
+        -- Priorität 4: Solo im Kampf – neue HARMFUL-Secret-Aura (Magie, kein fremder Spieler) ohne frischen unüberwachten Gegner-Cast
+        if matchedTrapId == nil and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 and curAllSawSecret then
             matchedTrapId = FindFreshTrapID(curAllIDs, curAllMeta, prevBase and prevBase.allIDs, true)
         end
 
@@ -933,7 +1049,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
         end
     end
 
-    if needAllHarmful then
+    if hasArmedTrap then
         targetHarmfulBaseline[targetKey] = {
             ownIDs = curIDs,
             allIDs = curAllIDs,
@@ -2006,7 +2122,7 @@ function NS.GetActiveDisplayEntries()
             if IsEnemyConfig(cfg) then
                 -- Stiche / Gegner-DoTs / CC NUR anzeigen, wenn das betreffende Ziel gerade anvisiert ist
                 -- und der Debuff tatsächlich am Ziel bestätigt wurde (nie bei Immun/Widerstanden/Verfehlt!)
-                local allowEnemySecretFallback = AllowsUnknownSourceConfig(cfg) and sawTargetSecret or sawOwnTargetSecret
+                local allowEnemySecretFallback = sawOwnTargetSecret or sawTargetSecret or (InCombatLockdown and InCombatLockdown())
                 if targetIsLiveEnemy and currentTargetKey and combatTargetCasts[currentTargetKey] and allowEnemySecretFallback then
                     for k, cast in pairs(combatTargetCasts[currentTargetKey]) do
                         if cast.confirmed and (cast.expirationTime or 0) > now and not seenNames[k] and MatchesEntry(cast, cfg.query) then
@@ -2221,7 +2337,18 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
         end
         local aspectDiag = lastKnownHasAspect and ("aktiv(id=" .. tostring(lastKnownAspectInstanceID or "?") .. ")") or "fehlt"
         local trapDiag = armedFreezingTrap and string.format("scharf(%.0fs)", math.max(0, (armedFreezingTrap.expiresAt or 0) - GetTime())) or "aus"
-        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Falle=%s | Kampf-Meldung=%s | Atem-Timer=%s | Liste: %s", NS.VERSION, tostring(inC), aspectDiag, trapDiag, tostring(NS.db.showCombatAlert and true or false), tostring(NS.db.showBreathTimer ~= false), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+        local tKeyDiag = GetCurrentTargetKey()
+        local castSummary = {}
+        if tKeyDiag and combatTargetCasts[tKeyDiag] then
+            for ck, cv in pairs(combatTargetCasts[tKeyDiag]) do
+                castSummary[#castSummary + 1] = string.format("%s:%s(id=%s,%.0fs)", tostring(ck), cv.confirmed and "ok" or "wait", tostring(cv.auraInstanceID or "?"), math.max(0, (cv.expirationTime or 0) - GetTime()))
+            end
+        end
+        local recentSummary = {}
+        for _, rc in ipairs(recentPlayerCasts) do
+            recentSummary[#recentSummary + 1] = string.format("%s#%s", tostring(rc.name), tostring(rc.id))
+        end
+        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Falle=%s | TargetKey=%s | TargetCasts=%s | LetzteCasts=%s | Liste: %s", NS.VERSION, tostring(inC), aspectDiag, trapDiag, tostring(tKeyDiag or "nil"), (#castSummary > 0 and table.concat(castSummary, ",") or "leer"), (#recentSummary > 0 and table.concat(recentSummary, ",") or "leer"), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
 
         local maxSlots = MAX_TOTEMS or 4
         for slot = 1, maxSlots do
@@ -2393,6 +2520,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                     end
                 end
             end
+            if spellId or spellName then
+                table.insert(recentPlayerCasts, 1, { name = spellName or "?", id = spellId or "SECRET", t = GetTime() })
+                while #recentPlayerCasts > 3 do table.remove(recentPlayerCasts) end
+            end
             if IsHawkSummonSpellName(spellName) then
                 local icon = 132158
                 if spellId then
@@ -2459,7 +2590,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             elseif IsOtherHunterTrapSpell(spellName, spellId) then
                 armedFreezingTrap = nil
             elseif spellName and NS.db.buffs then
-                lastNonTrapPlayerCastTime = GetTime()
+                local matchedTracked = false
                 local icon
                 if spellId then
                     if C_Spell and C_Spell.GetSpellTexture then
@@ -2474,6 +2605,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                 for _, cfg in ipairs(NS.db.buffs) do
                     if cfg.enabled and cfg.query and cfg.query ~= "" and not NS.IsHawkConfigEntry(cfg) then
                         if MatchesEntry(fakeAura, cfg.query) then
+                            matchedTracked = true
                             local preset = NS.FindHunterPreset(cfg.query)
                             if not (preset and preset.noCastFallback) then
                                 if IsEnemyConfig(cfg) then
@@ -2483,6 +2615,15 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                                 end
                                 if NS.UpdateTracker then NS.UpdateTracker() end
                             end
+                            break
+                        end
+                    end
+                end
+                if not matchedTracked then
+                    local lowerCastName = string.lower(spellName)
+                    for _, p in ipairs(NS.HUNTER_PRESETS) do
+                        if p.src == "target" and PresetHasTerm(p, lowerCastName, true) then
+                            lastUntrackedEnemyCastTime = GetTime()
                             break
                         end
                     end
@@ -2526,7 +2667,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         SyncAspectState(false)
         if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
     elseif event == "PLAYER_TARGET_CHANGED" then
+        lastReadableTargetKey = nil
         combatTargetCasts["__target__"] = nil
+        prevTargetAuraSnapshot["__target__"] = nil
+        recentTargetAdded["__target__"] = nil
         lastKnownCache["target:HARMFUL|PLAYER"] = nil
         lastKnownCache["target:HARMFUL"] = nil
         lastKnownCache["target:HELPFUL"] = nil
@@ -2538,11 +2682,14 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         end
     elseif event == "UNIT_HEALTH" then
         if arg1 == "target" and NS.db and UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then
-            local okG, guid = pcall(UnitGUID, "target")
-            if okG and type(guid) == "string" and not IsSecret(guid) then
-                combatTargetCasts[guid] = nil
+            local deadKey = GetCurrentTargetKey()
+            if deadKey then
+                combatTargetCasts[deadKey] = nil
+                prevTargetAuraSnapshot[deadKey] = nil
+                recentTargetAdded[deadKey] = nil
             end
             combatTargetCasts["__target__"] = nil
+            lastReadableTargetKey = nil
             if NS.HasEnabledCustomBuffs() and NS.UpdateTracker then
                 NS.UpdateTracker()
             end
