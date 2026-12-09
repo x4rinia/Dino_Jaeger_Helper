@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.2"
+NS.VERSION = "1.7.3"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -1083,8 +1083,39 @@ function NS.ScanSummonedHawks(totems, sawSecret)
     end
 
     -- Wenn GetTotemInfo im Kampf secret war, oder kurz nach dem Wirken (< 1.5s), oder im Kampf mit leerem Ergebnis:
-    -- Kampf-Liste behalten und NICHT löschen!
-    if wasSecret or (#results == 0 and (InCombatLockdown() or (now - lastCastHawkTime) < 1.5)) then
+    -- Echte lesbare Server-Falken IMMER bevorzugen; Kampf-Cache nur für fehlende/geheime Slots nutzen.
+    if #results > 0 then
+        if wasSecret and #results < 2 then
+            PruneExpiredCombatHawks(now)
+            local usedSlots = {}
+            for _, h in ipairs(results) do
+                if h.slot then usedSlots[h.slot] = true end
+            end
+            for _, h in ipairs(combatHawks) do
+                if #results >= 2 then break end
+                if (h.expirationTime or 0) > now and not (h.slot and usedSlots[h.slot]) then
+                    results[#results + 1] = {
+                        name = "Falke",
+                        icon = h.icon or 132158,
+                        expirationTime = h.expirationTime,
+                        slot = h.slot,
+                        isHawk = true,
+                    }
+                    if h.slot then usedSlots[h.slot] = true end
+                end
+            end
+        end
+        combatHawks = {}
+        for _, h in ipairs(results) do
+            combatHawks[#combatHawks + 1] = {
+                name = "Falke",
+                icon = h.icon,
+                expirationTime = h.expirationTime,
+                slot = h.slot,
+                isHawk = true,
+            }
+        end
+    elseif wasSecret or (InCombatLockdown and InCombatLockdown()) or (now - lastCastHawkTime) < 1.5 then
         PruneExpiredCombatHawks(now)
         results = {}
         for _, h in ipairs(combatHawks) do
@@ -1097,17 +1128,7 @@ function NS.ScanSummonedHawks(totems, sawSecret)
             }
         end
     else
-        -- Außerhalb des Kampfes mit lesbaren Server-Werten: exakt synchronisieren
         combatHawks = {}
-        for _, h in ipairs(results) do
-            combatHawks[#combatHawks + 1] = {
-                name = "Falke",
-                icon = h.icon,
-                expirationTime = h.expirationTime,
-                slot = h.slot,
-                isHawk = true,
-            }
-        end
     end
 
     table.sort(results, function(a, b)
@@ -1143,20 +1164,33 @@ function NS.ScanUnitAuras(unit, filter)
         if not IsSecret(duration, expirationTime) then
             safeDur = tonumber(duration) or 0
             safeExp = tonumber(expirationTime) or 0
+            if safeDur > 0 and safeExp > 0 and safeExp <= now then
+                return
+            end
         else
             sawSecret = true
-            -- Falls Laufzeit im Kampf secret ist, aber der Name lesbar ist: lokalen Fallback-Timer nutzen
-            local fallbackDur = ResolveSpellDuration(name)
-            if fallbackDur and fallbackDur > 0 then
-                local tKey = cacheKey .. ":" .. tostring(safeInstanceId or safeSpellId or string.lower(name))
-                presentTimerKeys[tKey] = true
-                local cached = secretAuraTimerCache[tKey]
-                if not cached or cached.exp <= now then
-                    cached = { exp = now + fallbackDur, dur = fallbackDur }
-                    secretAuraTimerCache[tKey] = cached
+            -- Falls Laufzeit im Kampf secret ist, aber der Name lesbar ist:
+            -- echten Cast-Timer bevorzugen, sonst lokalen Fallback-Timer einmalig nutzen
+            local castEntry = combatCastAuras[string.lower(name)]
+            if castEntry and castEntry.expirationTime and castEntry.expirationTime > now then
+                safeDur = castEntry.duration or ResolveSpellDuration(name) or 0
+                safeExp = castEntry.expirationTime
+            else
+                local fallbackDur = ResolveSpellDuration(name)
+                if fallbackDur and fallbackDur > 0 then
+                    local tKey = cacheKey .. ":" .. tostring(safeInstanceId or safeSpellId or string.lower(name))
+                    presentTimerKeys[tKey] = true
+                    local cached = secretAuraTimerCache[tKey]
+                    if not cached then
+                        cached = { exp = now + fallbackDur, dur = fallbackDur }
+                        secretAuraTimerCache[tKey] = cached
+                    end
+                    if cached.exp <= now then
+                        return
+                    end
+                    safeDur = cached.dur
+                    safeExp = cached.exp
                 end
-                safeDur = cached.dur
-                safeExp = cached.exp
             end
         end
 
@@ -1860,35 +1894,57 @@ function NS.GetActiveDisplayEntries()
                             castMap[lowerName].usesAllHarmfulPool = true
                         end
                     end
-                    entries[#entries + 1] = {
-                        name = aura.name,
-                        icon = aura.icon or NS.ResolveSpellIcon(aura.name),
-                        expirationTime = aura.expirationTime or 0,
-                        duration = aura.duration or 0,
-                        isHawk = false,
-                        isEnemy = isEnemyEntry and true or false,
-                        isCC = IsCCConfig(cfg),
-                    }
+                    if not ((aura.duration and aura.duration > 0) and (aura.expirationTime and aura.expirationTime > 0 and aura.expirationTime <= now)) then
+                        entries[#entries + 1] = {
+                            name = aura.name,
+                            icon = aura.icon or NS.ResolveSpellIcon(aura.name),
+                            expirationTime = aura.expirationTime or 0,
+                            duration = aura.duration or 0,
+                            isHawk = false,
+                            isEnemy = isEnemyEntry and true or false,
+                            isCC = IsCCConfig(cfg),
+                        }
+                    end
                 end
             end
         end
     end
 
-    -- Außerhalb des Kampfes mit vollständig lesbaren Auren: abgelaufene/weggeklickte Buffs & Ziel-DoTs bereinigen
-    if not InCombatLockdown() and needPlayer and not sawPlayerSecret then
+    -- Außerhalb des Kampfes mit vollständig lesbaren Auren: abgelaufene/weggeklickte Spieler- & Pet-Buffs bereinigen
+    if not InCombatLockdown() then
+        local petReady = UnitExists("pet") and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost("pet"))
         for k, cast in pairs(combatCastAuras) do
-            local foundReal = false
-            for _, a in ipairs(playerAuras) do
-                if string.lower(a.name or "") == k then
-                    foundReal = true
-                    break
-                end
-            end
-            if not foundReal and (now - (cast.castTime or 0)) > 1.5 then
+            if (now - (cast.castTime or 0)) > 1.5 then
+                local ownerSrc = nil
                 for _, cfg in ipairs(db.buffs) do
-                    if cfg.enabled and (cfg.source == "player") and MatchesEntry(cast, cfg.query) then
-                        combatCastAuras[k] = nil
+                    if cfg.enabled and (cfg.source == "player" or cfg.source == "pet") and MatchesEntry(cast, cfg.query) then
+                        ownerSrc = cfg.source
                         break
+                    end
+                end
+                if ownerSrc == "player" and needPlayer and not sawPlayerSecret then
+                    local foundReal = false
+                    for _, a in ipairs(playerAuras) do
+                        if string.lower(a.name or "") == k then
+                            foundReal = true
+                            break
+                        end
+                    end
+                    if not foundReal then
+                        combatCastAuras[k] = nil
+                    end
+                elseif ownerSrc == "pet" and needPet and (not petReady or not sawPetSecret) then
+                    local foundReal = false
+                    if petReady then
+                        for _, a in ipairs(petAuras) do
+                            if string.lower(a.name or "") == k then
+                                foundReal = true
+                                break
+                            end
+                        end
+                    end
+                    if not foundReal then
+                        combatCastAuras[k] = nil
                     end
                 end
             end

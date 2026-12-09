@@ -11,6 +11,8 @@ local hintText
 local linePool = {}
 local activeLines = {}
 local updateElapsed = 0
+local inUpdateTracker = false
+local lastLockedBackdrop = nil
 
 local PREVIEW_ENTRIES = {
     { name = "Falke",         query = "Falke beschwören", icon = 132158, isPreview = true, previewRemaining = 12, isEnemy = false },
@@ -77,7 +79,7 @@ local function GetLine(index)
     return line
 end
 
-local function UpdateLineTexts()
+local function UpdateLineTexts(allowRefresh)
     local now = GetTime()
     local hasTimed = false
     local anyExpired = false
@@ -105,9 +107,9 @@ local function UpdateLineTexts()
         end
     end
 
-    if anyExpired then
+    if anyExpired and allowRefresh and not inUpdateTracker then
         NS.UpdateTracker()
-        return false
+        return nil
     end
     return hasTimed
 end
@@ -116,7 +118,8 @@ local function OnUpdate(_, elapsed)
     updateElapsed = updateElapsed + elapsed
     if updateElapsed < 0.1 then return end
     updateElapsed = 0
-    if not UpdateLineTexts() then
+    local res = UpdateLineTexts(true)
+    if res == false then
         trackerFrame:SetScript("OnUpdate", nil)
     end
 end
@@ -144,7 +147,7 @@ function NS.UpdateAspectWarning()
     end
 end
 
-function NS.UpdateTracker()
+local function DoUpdateTracker()
     if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
     if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
     if not trackerFrame or not NS.db then return end
@@ -183,10 +186,16 @@ function NS.UpdateTracker()
     trackerFrame:EnableMouse(not db.locked)
 
     if db.locked then
-        ApplyBackdrop(trackerFrame, 0, 0)
+        if lastLockedBackdrop ~= true then
+            ApplyBackdrop(trackerFrame, 0, 0)
+            lastLockedBackdrop = true
+        end
         hintText:Hide()
     else
-        ApplyBackdrop(trackerFrame, 0.30, 0.75)
+        if lastLockedBackdrop ~= false then
+            ApplyBackdrop(trackerFrame, 0.30, 0.75)
+            lastLockedBackdrop = false
+        end
         hintText:Show()
     end
 
@@ -197,6 +206,7 @@ function NS.UpdateTracker()
     local showIcons = db.showIcons ~= false
     local showOutlines = db.showOutlines ~= false
     local fontFlags = showOutlines and "THICKOUTLINE" or ""
+    local fontKey = tostring(fontSize) .. ":" .. fontFlags
     local iconSize = math.max(14, math.floor(fontSize * 1.15))
     local iconExtra = showOutlines and 4 or 2
     local lineHeight = math.max(fontSize + 4, showIcons and (iconSize + iconExtra) or (fontSize + 4))
@@ -239,11 +249,14 @@ function NS.UpdateTracker()
             line.text:SetPoint("LEFT", line, "LEFT", 0, 0)
         end
 
-        if not pcall(line.text.SetFont, line.text, SIMPLE_FONT, fontSize, fontFlags) then
-            line.text:SetFont(STANDARD_TEXT_FONT, fontSize, fontFlags)
-        end
-        if not pcall(line.timeText.SetFont, line.timeText, BOLD_FONT, fontSize, fontFlags) then
-            line.timeText:SetFont(SIMPLE_FONT, fontSize, fontFlags)
+        if line._lastFontKey ~= fontKey then
+            line._lastFontKey = fontKey
+            if not pcall(line.text.SetFont, line.text, SIMPLE_FONT, fontSize, fontFlags) then
+                line.text:SetFont(STANDARD_TEXT_FONT, fontSize, fontFlags)
+            end
+            if not pcall(line.timeText.SetFont, line.timeText, BOLD_FONT, fontSize, fontFlags) then
+                line.timeText:SetFont(SIMPLE_FONT, fontSize, fontFlags)
+            end
         end
         line.timeText:ClearAllPoints()
         line.timeText:SetPoint("LEFT", line.text, "RIGHT", 6, 0)
@@ -261,7 +274,7 @@ function NS.UpdateTracker()
         }
     end
 
-    local hasTimed = UpdateLineTexts()
+    local hasTimed = UpdateLineTexts(false)
 
     -- Breite sauber an den längsten Text anpassen
     for _, item in ipairs(activeLines) do
@@ -284,6 +297,16 @@ function NS.UpdateTracker()
         trackerFrame:SetScript("OnUpdate", OnUpdate)
     else
         trackerFrame:SetScript("OnUpdate", nil)
+    end
+end
+
+function NS.UpdateTracker()
+    if inUpdateTracker then return end
+    inUpdateTracker = true
+    local ok, err = pcall(DoUpdateTracker)
+    inUpdateTracker = false
+    if not ok then
+        error(err)
     end
 end
 
