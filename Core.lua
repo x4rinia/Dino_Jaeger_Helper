@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.4"
+NS.VERSION = "1.7.5"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -607,65 +607,204 @@ local function ResolveAuraOwnership(unit, filter, sourceUnit, isFromPlayerOrPet,
     return isMine, sourceKnown, isForeignPlayer
 end
 
+local lastTargetAuraEventDiag = "none"
+
+local function CollectRawUnitAuras(unit, filter)
+    if not unit or not UnitExists(unit) then
+        return {}, false, false, true
+    end
+
+    local anyApiAvailable = false
+    local anyApiSucceeded = false
+    local list = {}
+    local sawSecret = false
+    local hasAllIds = true
+
+    -- 1) C_UnitAuras.GetAuraDataByIndex (Standard Retail/Forever)
+    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
+    if getByIndex then
+        anyApiAvailable = true
+        local okAll = true
+        local tmp = {}
+        local sec = false
+        for i = 1, 40 do
+            local ok, aura = pcall(getByIndex, unit, i, filter)
+            if not ok then
+                okAll = false
+                sec = true
+                break
+            end
+            if not aura then
+                break
+            end
+            tmp[#tmp + 1] = aura
+            if IsSecret(aura) or type(aura) ~= "table" or aura.auraInstanceID == nil or IsSecret(aura.auraInstanceID) then
+                hasAllIds = false
+            end
+            if IsSecret(aura) or (type(aura) == "table" and (aura.name == nil or IsSecret(aura.name))) then
+                sec = true
+            end
+        end
+        if okAll or #tmp > 0 then
+            anyApiSucceeded = true
+            list = tmp
+            sawSecret = sec
+            return list, sawSecret, false, hasAllIds and okAll
+        end
+    end
+
+    -- 2) C_UnitAuras.GetUnitAuras
+    local getUnitAuras = type(C_UnitAuras) == "table" and C_UnitAuras.GetUnitAuras
+    if getUnitAuras then
+        anyApiAvailable = true
+        local ok, rawList = pcall(getUnitAuras, unit, filter)
+        if ok then
+            anyApiSucceeded = true
+            if IsSecret(rawList) then
+                return {}, true, false, false
+            elseif type(rawList) == "table" then
+                local sec = false
+                local allIds = true
+                for _, aura in ipairs(rawList) do
+                    list[#list + 1] = aura
+                    if IsSecret(aura) or type(aura) ~= "table" or aura.auraInstanceID == nil or IsSecret(aura.auraInstanceID) then
+                        allIds = false
+                    end
+                    if IsSecret(aura) or (type(aura) == "table" and (aura.name == nil or IsSecret(aura.name))) then
+                        sec = true
+                    end
+                end
+                return list, sec, false, allIds
+            end
+            return {}, false, false, true
+        end
+    end
+
+    -- 3) C_UnitAuras.GetAuraSlots + C_UnitAuras.GetAuraDataBySlot
+    local getSlots = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraSlots
+    local getBySlot = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataBySlot
+    if getSlots and getBySlot then
+        anyApiAvailable = true
+        local contToken = nil
+        local pages = 0
+        local slotOk = true
+        local sec = false
+        local allIds = true
+        local tmp = {}
+        local function PackArgs(...)
+            return { n = select("#", ...), ... }
+        end
+        repeat
+            pages = pages + 1
+            local res = PackArgs(pcall(getSlots, unit, filter, nil, contToken))
+            if not res[1] then
+                slotOk = false
+                break
+            end
+            contToken = (not IsSecret(res[2])) and res[2] or nil
+            for idx = 3, res.n do
+                local slot = res[idx]
+                if slot ~= nil and not IsSecret(slot) then
+                    local okA, aura = pcall(getBySlot, unit, slot)
+                    if not okA then
+                        sec = true
+                        allIds = false
+                    elseif aura then
+                        tmp[#tmp + 1] = aura
+                        if IsSecret(aura) or type(aura) ~= "table" or aura.auraInstanceID == nil or IsSecret(aura.auraInstanceID) then
+                            allIds = false
+                        end
+                        if IsSecret(aura) or (type(aura) == "table" and (aura.name == nil or IsSecret(aura.name))) then
+                            sec = true
+                        end
+                    end
+                end
+            end
+        until not contToken or pages >= 4
+        if slotOk or #tmp > 0 then
+            anyApiSucceeded = true
+            return tmp, sec, false, allIds and slotOk
+        end
+    end
+
+    -- 4) Legacy UnitAura
+    if UnitAura then
+        anyApiAvailable = true
+        local okAll = true
+        local sec = false
+        local tmp = {}
+        for i = 1, 40 do
+            local ok, name, icon, _, dispelName, duration, expirationTime, sourceUnit, _, _, spellId = pcall(UnitAura, unit, i, filter)
+            if not ok then
+                okAll = false
+                sec = true
+                break
+            end
+            if not name then
+                break
+            end
+            tmp[#tmp + 1] = {
+                name = name,
+                icon = icon,
+                dispelName = dispelName,
+                duration = duration,
+                expirationTime = expirationTime,
+                sourceUnit = sourceUnit,
+                spellId = spellId,
+            }
+            if IsSecret(name) then
+                sec = true
+            end
+        end
+        if okAll or #tmp > 0 then
+            anyApiSucceeded = true
+            return tmp, sec, false, false
+        end
+    end
+
+    if anyApiAvailable and not anyApiSucceeded then
+        return {}, true, true, false
+    end
+    return {}, false, false, false
+end
+
 local function SnapshotTargetDebuffsByFilter(filter)
     local count = 0
     local ids = {}
     local metaById = {}
-    local hasAllIds = true
-    local sawSecret = false
     if not UnitExists("target") then
-        return 0, ids, true, false, metaById
+        return 0, ids, true, false, metaById, false
     end
-    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
-    if getByIndex then
-        for i = 1, 40 do
-            local ok, aura = pcall(getByIndex, "target", i, filter)
-            if not ok then
-                sawSecret = true
-                hasAllIds = false
-                break
-            end
-            if not aura then break end
-            count = count + 1
-            if IsSecret(aura) then
-                sawSecret = true
-                hasAllIds = false
+    local rawList, sawSecret, allApisFailed, hasAllIds = CollectRawUnitAuras("target", filter)
+    for _, aura in ipairs(rawList) do
+        count = count + 1
+        if IsSecret(aura) or type(aura) ~= "table" then
+            sawSecret = true
+            hasAllIds = false
+        else
+            local uid = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
+            if uid ~= nil then
+                ids[uid] = true
+                local sName = (type(aura.name) == "string" and not IsSecret(aura.name)) and aura.name or nil
+                local sId = (aura.spellId ~= nil and not IsSecret(aura.spellId)) and aura.spellId or nil
+                local dispel = (type(aura.dispelName) == "string" and not IsSecret(aura.dispelName)) and aura.dispelName or nil
+                local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", filter, aura.sourceUnit, aura.isFromPlayerOrPlayerPet, uid)
+                metaById[uid] = {
+                    name = sName,
+                    spellId = sId,
+                    dispelName = dispel,
+                    isMine = isMine,
+                    isForeignPlayer = isForeignPlayer,
+                }
             else
-                local uid = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
-                if uid ~= nil then
-                    ids[uid] = true
-                    local sName = (type(aura.name) == "string" and not IsSecret(aura.name)) and aura.name or nil
-                    local sId = (aura.spellId ~= nil and not IsSecret(aura.spellId)) and aura.spellId or nil
-                    local dispel = (type(aura.dispelName) == "string" and not IsSecret(aura.dispelName)) and aura.dispelName or nil
-                    local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", filter, aura.sourceUnit, aura.isFromPlayerOrPlayerPet, uid)
-                    metaById[uid] = {
-                        name = sName,
-                        spellId = sId,
-                        dispelName = dispel,
-                        isMine = isMine,
-                        isForeignPlayer = isForeignPlayer,
-                    }
-                else
-                    hasAllIds = false
-                end
-                if aura.name == nil or IsSecret(aura.name) then
-                    sawSecret = true
-                end
+                hasAllIds = false
             end
-        end
-    elseif UnitAura then
-        hasAllIds = false
-        for i = 1, 40 do
-            local ok, name = pcall(UnitAura, "target", i, filter)
-            if not ok then sawSecret = true; break end
-            if not name then break end
-            count = count + 1
-            if IsSecret(name) then
+            if aura.name == nil or IsSecret(aura.name) then
                 sawSecret = true
             end
         end
     end
-    return count, ids, hasAllIds, sawSecret, metaById
+    return count, ids, hasAllIds, sawSecret, metaById, allApisFailed
 end
 
 local function SnapshotTargetOwnDebuffs()
@@ -820,9 +959,98 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
     local map = combatTargetCasts[targetKey]
     local hasArmedTrap = (armedFreezingTrap ~= nil and IsFreezingTrapEnabled())
 
-    local curCount, curIDs, curHasAllIds, curSawSecret, curOwnMeta = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER")
-    local curAllCount, curAllIDs, curAllHasAllIds, curAllSawSecret, curAllMeta = SnapshotTargetDebuffsByFilter("HARMFUL")
+    local curCount, curIDs, curHasAllIds, curSawSecret, curOwnMeta, ownAllApisFailed = SnapshotTargetDebuffsByFilter("HARMFUL|PLAYER")
+    local curAllCount, curAllIDs, curAllHasAllIds, curAllSawSecret, curAllMeta, allAllApisFailed = SnapshotTargetDebuffsByFilter("HARMFUL")
     RecordRecentTargetAdditions(targetKey, curIDs, curAllIDs, now, isTargetChange)
+
+    local isFullUpdate = false
+    local updateInfoSecret = false
+    local updatedIDs = {}
+    local removedIDs = {}
+    local addedIDs = {}
+    local addedMeta = {}
+    local addedCCIDs = {}
+    local addedHarmfulCount = 0
+    local addedSecretCount = 0
+
+    if updateInfo ~= nil then
+        if IsSecret(updateInfo) then
+            updateInfoSecret = true
+            addedSecretCount = addedSecretCount + 1
+        elseif type(updateInfo) == "table" then
+            local okF, rawFull = pcall(function() return updateInfo.isFullUpdate end)
+            if okF and not IsSecret(rawFull) and rawFull == true then
+                isFullUpdate = true
+            end
+            local okU, rawUpdated = pcall(function() return updateInfo.updatedAuraInstanceIDs end)
+            if okU and type(rawUpdated) == "table" and not IsSecret(rawUpdated) then
+                for _, uid in ipairs(rawUpdated) do
+                    if uid ~= nil and not IsSecret(uid) then
+                        updatedIDs[uid] = true
+                    end
+                end
+            end
+            local okR, rawRemoved = pcall(function() return updateInfo.removedAuraInstanceIDs end)
+            if okR and type(rawRemoved) == "table" and not IsSecret(rawRemoved) then
+                for _, uid in ipairs(rawRemoved) do
+                    if uid ~= nil and not IsSecret(uid) then
+                        removedIDs[uid] = true
+                    end
+                end
+            end
+            local okA, rawAdded = pcall(function() return updateInfo.addedAuras end)
+            if not okA or IsSecret(rawAdded) then
+                addedSecretCount = addedSecretCount + 1
+            elseif type(rawAdded) == "table" then
+                for _, a in ipairs(rawAdded) do
+                    if IsSecret(a) or type(a) ~= "table" then
+                        addedSecretCount = addedSecretCount + 1
+                    else
+                        local skipHelpful = false
+                        local okH, isHarm = pcall(function() return a.isHarmful end)
+                        if okH and not IsSecret(isHarm) and isHarm == false then
+                            skipHelpful = true
+                        end
+                        if not skipHelpful then
+                            addedHarmfulCount = addedHarmfulCount + 1
+                            local uid = (a.auraInstanceID ~= nil and not IsSecret(a.auraInstanceID)) and a.auraInstanceID or nil
+                            if uid ~= nil then
+                                addedIDs[uid] = true
+                                local sName = (type(a.name) == "string" and not IsSecret(a.name)) and a.name or nil
+                                local sId = (a.spellId ~= nil and not IsSecret(a.spellId)) and a.spellId or nil
+                                local dispel = (type(a.dispelName) == "string" and not IsSecret(a.dispelName)) and a.dispelName or nil
+                                local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", "HARMFUL", a.sourceUnit, a.isFromPlayerOrPlayerPet, uid)
+                                addedMeta[uid] = {
+                                    name = sName,
+                                    spellId = sId,
+                                    dispelName = dispel,
+                                    isMine = isMine,
+                                    isForeignPlayer = isForeignPlayer,
+                                }
+                                if C_UnitAuras and C_UnitAuras.IsAuraFilteredOutByInstanceID then
+                                    local okCC, fCC = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, "target", uid, "HARMFUL|CROWD_CONTROL")
+                                    if okCC and not IsSecret(fCC) and fCC == false then
+                                        addedCCIDs[uid] = true
+                                    end
+                                    local okPl, fPl = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, "target", uid, "HARMFUL|PLAYER")
+                                    if okPl and not IsSecret(fPl) and fPl == false then
+                                        addedMeta[uid].isMine = true
+                                        addedMeta[uid].isForeignPlayer = false
+                                    end
+                                end
+                            else
+                                addedSecretCount = addedSecretCount + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not isTargetChange then
+        lastTargetAuraEventDiag = string.format("full=%s,add=%d,sec=%d,upd=%s,rem=%s,ownErr=%s,allErr=%s", tostring(isFullUpdate or updateInfoSecret), addedHarmfulCount, addedSecretCount, tostring(next(updatedIDs) ~= nil), tostring(next(removedIDs) ~= nil), tostring(ownAllApisFailed), tostring(allAllApisFailed))
+    end
 
     if not map and not hasArmedTrap then
         return
@@ -835,27 +1063,6 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
         curOwnCCIDs, curOwnCCMeta, sawOwnCCSecret = oCCIDs, oCCMeta, oCCSec
         local _, aCCIDs, _, aCCSec, aCCMeta = SnapshotTargetDebuffsByFilter("HARMFUL|CROWD_CONTROL")
         curAllCCIDs, curAllCCMeta, sawAllCCSecret = aCCIDs, aCCMeta, aCCSec
-    end
-
-    local updatedIDs = {}
-    local addedIDs = {}
-    if type(updateInfo) == "table" and not IsSecret(updateInfo) then
-        local okU, rawUpdated = pcall(function() return updateInfo.updatedAuraInstanceIDs end)
-        if okU and type(rawUpdated) == "table" and not IsSecret(rawUpdated) then
-            for _, uid in ipairs(rawUpdated) do
-                if uid ~= nil and not IsSecret(uid) then
-                    updatedIDs[uid] = true
-                end
-            end
-        end
-        local okA, rawAdded = pcall(function() return updateInfo.addedAuras end)
-        if okA and type(rawAdded) == "table" and not IsSecret(rawAdded) then
-            for _, a in ipairs(rawAdded) do
-                if type(a) == "table" and not IsSecret(a) and a.auraInstanceID ~= nil and not IsSecret(a.auraInstanceID) then
-                    addedIDs[a.auraInstanceID] = true
-                end
-            end
-        end
     end
 
     local claimedIDs = {}
@@ -872,11 +1079,14 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                 local poolSawSecret = useAll and curAllSawSecret or curSawSecret
                 local poolHasAllIds = useAll and curAllHasAllIds or curHasAllIds
                 local poolIDs = useAll and curAllIDs or curIDs
+                local poolApisFailed = useAll and allAllApisFailed or ownAllApisFailed
                 if (entry.expirationTime or 0) <= now then
                     map[k] = nil
-                elseif poolCount == 0 and not poolSawSecret then
+                elseif entry.auraInstanceID ~= nil and removedIDs[entry.auraInstanceID] then
                     map[k] = nil
-                elseif entry.auraInstanceID ~= nil and poolHasAllIds and not poolIDs[entry.auraInstanceID] then
+                elseif (not poolApisFailed) and poolCount == 0 and not poolSawSecret then
+                    map[k] = nil
+                elseif (not poolApisFailed) and entry.auraInstanceID ~= nil and poolHasAllIds and not poolIDs[entry.auraInstanceID] then
                     map[k] = nil
                 else
                     if entry.auraInstanceID ~= nil then
@@ -899,10 +1109,11 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             end
         end
 
-        -- Pass 2: Offene frische Ziel-Zauber anhand neu erschienener eigener Debuffs bestätigen
+        -- Pass 2: Offene frische Ziel-Zauber anhand neu erschienener eigener Debuffs oder updateInfo.addedAuras bestätigen
         table.sort(pendingEntries, function(a, b)
             return (a.castTime or 0) < (b.castTime or 0)
         end)
+        local usedBlindAddSignal = false
         for _, entry in ipairs(pendingEntries) do
             local newId, usedAll = nil, false
             if curHasAllIds and entry.baselineHasAllIds then
@@ -913,7 +1124,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                     end
                 end
             end
-            if newId == nil and curCount == 0 and not curSawSecret and curAllSawSecret and curAllHasAllIds and entry.baselineAllHasAllIds then
+            if newId == nil and (not ownAllApisFailed) and curCount == 0 and not curSawSecret and curAllSawSecret and curAllHasAllIds and entry.baselineAllHasAllIds then
                 for uid in pairs(curAllIDs) do
                     local m = curAllMeta and curAllMeta[uid]
                     local nameOk = (not m or not m.name) and true or MatchesEntry(m, entry.name)
@@ -924,15 +1135,35 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                     end
                 end
             end
+            if newId == nil then
+                for uid in pairs(addedIDs) do
+                    local m = addedMeta[uid]
+                    local nameOk = (not m or not m.name) and true or MatchesEntry(m, entry.name)
+                    if not claimedIDs[uid] and not (m and m.isForeignPlayer) and nameOk then
+                        newId = uid
+                        usedAll = not (m and m.isMine)
+                        break
+                    end
+                end
+            end
             if newId ~= nil then
                 entry.confirmed = true
                 entry.auraInstanceID = newId
                 entry.usesAllHarmfulPool = usedAll or entry.usesAllHarmfulPool
                 entry.expirationTime = now + (entry.duration or 0)
                 claimedIDs[newId] = true
-            elseif (not curHasAllIds or not entry.baselineHasAllIds) and curCount > (entry.baselineCount or 0) then
+            elseif (not ownAllApisFailed) and (not curHasAllIds or not entry.baselineHasAllIds) and curCount > (entry.baselineCount or 0) then
                 entry.confirmed = true
                 entry.expirationTime = now + (entry.duration or 0)
+            elseif ownAllApisFailed and not isTargetChange and not usedBlindAddSignal then
+                local hasDeltaAdd = (addedHarmfulCount > 0 or addedSecretCount > 0)
+                local hasFullSync = ((updateInfo == nil or isFullUpdate) and next(removedIDs) == nil)
+                if hasDeltaAdd or hasFullSync then
+                    usedBlindAddSignal = true
+                    entry.confirmed = true
+                    entry.usesAllHarmfulPool = true
+                    entry.expirationTime = now + (entry.duration or 0)
+                end
             end
         end
 
@@ -962,7 +1193,9 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                             break
                         end
                     end
-                elseif (not curHasAllIds or not pr.baselineHasAllIds) and curSawSecret and curCount >= (pr.baselineCount or 0) then
+                elseif (not ownAllApisFailed) and (not curHasAllIds or not pr.baselineHasAllIds) and curSawSecret and curCount >= (pr.baselineCount or 0) then
+                    confirmedRefresh = true
+                elseif ownAllApisFailed and not isTargetChange and (next(updatedIDs) ~= nil or addedHarmfulCount > 0 or addedSecretCount > 0) then
                     confirmedRefresh = true
                 end
                 if confirmedRefresh then
@@ -983,6 +1216,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
         local prevBase = targetHarmfulBaseline[targetKey]
         local isGrouped = ((IsInGroup and IsInGroup()) or (IsInRaid and IsInRaid())) and true or false
         local matchedTrapId = nil
+        local matchedBlindTrap = false
 
         local function MetaAllowsTrap(meta, requireMagic)
             if not meta then return true end
@@ -1007,9 +1241,18 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             return nil
         end
 
-        -- Priorität 1: Eigene Crowd-Control-Aura (HARMFUL|PLAYER|CROWD_CONTROL)
+        -- Priorität 1: Eigene Crowd-Control-Aura (Polling + addedCCIDs)
         if sawOwnCCSecret or (InCombatLockdown and InCombatLockdown()) or not isTargetChange then
             matchedTrapId = FindFreshTrapID(curOwnCCIDs, curOwnCCMeta, prevBase and prevBase.ccIDs, false)
+        end
+        if matchedTrapId == nil then
+            for uid in pairs(addedCCIDs) do
+                local m = addedMeta[uid]
+                if not claimedIDs[uid] and m and m.isMine and MetaAllowsTrap(m, false) then
+                    matchedTrapId = uid
+                    break
+                end
+            end
         end
 
         -- Priorität 2: Allgemeine Crowd-Control-Aura (Classic-Falle ohne PLAYER-Zuordnung)
@@ -1017,19 +1260,45 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             if sawAllCCSecret or (InCombatLockdown and InCombatLockdown()) or not isTargetChange then
                 matchedTrapId = FindFreshTrapID(curAllCCIDs, curAllCCMeta, prevBase and prevBase.ccIDs, true)
             end
+            if matchedTrapId == nil then
+                matchedTrapId = FindFreshTrapID(addedCCIDs, addedMeta, nil, true)
+            end
         end
 
         -- Priorität 3: Neue eigene Secret-Aura bei UNIT_AURA ohne frischen unüberwachten Gegner-Cast
-        if matchedTrapId == nil and not isTargetChange and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 and curSawSecret then
-            matchedTrapId = FindFreshTrapID(curIDs, curOwnMeta, prevBase and prevBase.ownIDs, false)
+        if matchedTrapId == nil and not isTargetChange and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 then
+            if curSawSecret then
+                matchedTrapId = FindFreshTrapID(curIDs, curOwnMeta, prevBase and prevBase.ownIDs, false)
+            end
+            if matchedTrapId == nil then
+                for uid in pairs(addedIDs) do
+                    local m = addedMeta[uid]
+                    if not claimedIDs[uid] and m and m.isMine and MetaAllowsTrap(m, false) then
+                        matchedTrapId = uid
+                        break
+                    end
+                end
+            end
         end
 
         -- Priorität 4: Solo im Kampf – neue HARMFUL-Secret-Aura (Magie, kein fremder Spieler) ohne frischen unüberwachten Gegner-Cast
-        if matchedTrapId == nil and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 and curAllSawSecret then
-            matchedTrapId = FindFreshTrapID(curAllIDs, curAllMeta, prevBase and prevBase.allIDs, true)
+        if matchedTrapId == nil and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 then
+            if curAllSawSecret then
+                matchedTrapId = FindFreshTrapID(curAllIDs, curAllMeta, prevBase and prevBase.allIDs, true)
+            end
+            if matchedTrapId == nil then
+                matchedTrapId = FindFreshTrapID(addedIDs, addedMeta, nil, true)
+            end
         end
 
-        if matchedTrapId ~= nil then
+        -- Priorität 5: Alle Polling-APIs im Kampf blockiert -> Solo-Bestätigung über addedAuras/Secret-Delta
+        if matchedTrapId == nil and allAllApisFailed and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 then
+            if addedHarmfulCount > 0 or addedSecretCount > 0 then
+                matchedBlindTrap = true
+            end
+        end
+
+        if matchedTrapId ~= nil or matchedBlindTrap then
             combatTargetCasts[targetKey] = combatTargetCasts[targetKey] or {}
             map = combatTargetCasts[targetKey]
             map["eiskältefalle"] = {
@@ -1042,9 +1311,11 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                 confirmed = true,
                 auraInstanceID = matchedTrapId,
                 allowUnknownSource = true,
-                usesAllHarmfulPool = not (curIDs[matchedTrapId] and true or false),
+                usesAllHarmfulPool = not (matchedTrapId and curIDs[matchedTrapId] and true or false),
             }
-            claimedIDs[matchedTrapId] = true
+            if matchedTrapId ~= nil then
+                claimedIDs[matchedTrapId] = true
+            end
             armedFreezingTrap = nil
         end
     end
@@ -1331,12 +1602,12 @@ function NS.ScanUnitAuras(unit, filter)
         }
     end
 
-    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
-    if getByIndex then
-        for i = 1, 40 do
-            local ok, aura = pcall(getByIndex, unit, i, filter)
-            if not ok then sawSecret = true; break end
-            if not aura then break end
+    local rawList, rawSecret, allApisFailed = CollectRawUnitAuras(unit, filter)
+    if rawSecret then sawSecret = true end
+    for i, aura in ipairs(rawList) do
+        if IsSecret(aura) or type(aura) ~= "table" then
+            sawSecret = true
+        else
             PushAura(
                 aura.name,
                 aura.icon,
@@ -1348,13 +1619,6 @@ function NS.ScanUnitAuras(unit, filter)
                 aura.isFromPlayerOrPlayerPet,
                 i
             )
-        end
-    elseif UnitAura then
-        for i = 1, 40 do
-            local ok, name, icon, _, _, duration, expirationTime, sourceUnit, _, _, spellId = pcall(UnitAura, unit, i, filter)
-            if not ok then sawSecret = true; break end
-            if not name then break end
-            PushAura(name, icon, duration, expirationTime, sourceUnit, spellId, nil, nil, i)
         end
     end
 
@@ -1523,55 +1787,32 @@ local function SyncAspectState(forceAllowEmpty)
     local foundName = shapeshiftName
     local foundInstanceID = nil
 
-    local getByIndex = type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraDataByIndex
-    if getByIndex then
-        for i = 1, 40 do
-            local ok, aura = pcall(getByIndex, "player", i, "HELPFUL")
-            if not ok then
-                sawSecret = true
-                sawSecretInstanceID = true
-                break
-            end
-            if not aura then break end
-            totalAuras = totalAuras + 1
-            if IsSecret(aura) then
-                sawSecret = true
-                sawSecretInstanceID = true
+    local rawPlayerAuras, pSec, pAllFailed, pHasAllIds = CollectRawUnitAuras("player", "HELPFUL")
+    if pSec then sawSecret = true end
+    if pAllFailed or not pHasAllIds then sawSecretInstanceID = true end
+    for _, aura in ipairs(rawPlayerAuras) do
+        totalAuras = totalAuras + 1
+        if IsSecret(aura) or type(aura) ~= "table" then
+            sawSecret = true
+            sawSecretInstanceID = true
+        else
+            local instId = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
+            if instId ~= nil then
+                currentPlayerAuraIDs[instId] = aura
             else
-                local instId = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
-                if instId ~= nil then
-                    currentPlayerAuraIDs[instId] = aura
-                else
-                    sawSecretInstanceID = true
-                end
-                local aName = aura.name
-                local aId = aura.spellId
-                if IsAspectNameOrId(aName, aId) then
-                    foundReadableAspect = true
-                    if type(aName) == "string" and not IsSecret(aName) then
-                        foundName = aName
-                    end
-                    if instId ~= nil then
-                        foundInstanceID = instId
-                    end
-                elseif IsSecret(aName) and (aId == nil or IsSecret(aId)) then
-                    sawSecret = true
-                end
+                sawSecretInstanceID = true
             end
-        end
-    elseif UnitBuff then
-        sawSecretInstanceID = true
-        for i = 1, 40 do
-            local ok, name, _, _, _, _, _, _, _, _, spellId = pcall(UnitBuff, "player", i)
-            if not ok then sawSecret = true; break end
-            if not name then break end
-            totalAuras = totalAuras + 1
-            if IsAspectNameOrId(name, spellId) then
+            local aName = aura.name
+            local aId = aura.spellId
+            if IsAspectNameOrId(aName, aId) then
                 foundReadableAspect = true
-                if type(name) == "string" and not IsSecret(name) then
-                    foundName = name
+                if type(aName) == "string" and not IsSecret(aName) then
+                    foundName = aName
                 end
-            elseif IsSecret(name) and (spellId == nil or IsSecret(spellId)) then
+                if instId ~= nil then
+                    foundInstanceID = instId
+                end
+            elseif IsSecret(aName) and (aId == nil or IsSecret(aId)) then
                 sawSecret = true
             end
         end
@@ -2373,7 +2614,7 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
             local count = 0
             for i = 1, 10 do
                 local ok, a = pcall(get, unit, i, filter)
-                if not ok then NS.Print(string.format("  %s [%s] #%d: pcall error", unit, filter, i)); break end
+                if not ok then NS.Print(string.format("  %s [%s] #%d: pcall error (%s)", unit, filter, i, tostring(a):sub(1, 90))); break end
                 if not a then break end
                 count = count + 1
                 local nm = IsSecret(a.name) and "(SECRET)" or tostring(a.name)
@@ -2393,6 +2634,10 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
             DumpAuras("target", "HARMFUL|PLAYER", false)
             DumpAuras("target", "HARMFUL", false)
             DumpAuras("target", "HARMFUL|CROWD_CONTROL", true)
+            local uaOk = (type(C_UnitAuras) == "table" and C_UnitAuras.GetUnitAuras) and select(1, pcall(C_UnitAuras.GetUnitAuras, "target", "HARMFUL")) or "n/a"
+            local slOk = (type(C_UnitAuras) == "table" and C_UnitAuras.GetAuraSlots) and select(1, pcall(C_UnitAuras.GetAuraSlots, "target", "HARMFUL")) or "n/a"
+            local legOk = UnitAura and select(1, pcall(UnitAura, "target", 1, "HARMFUL")) or "n/a"
+            NS.Print(string.format("  APIs: GetUnitAuras=%s GetAuraSlots=%s UnitAura=%s | LastTargetAura=%s", tostring(uaOk), tostring(slOk), tostring(legOk), tostring(lastTargetAuraEventDiag)))
         else
             NS.Print("  target: kein Ziel")
         end
