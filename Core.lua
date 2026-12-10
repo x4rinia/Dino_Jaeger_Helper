@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.5"
+NS.VERSION = "1.7.6"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -583,9 +583,15 @@ local function ResolveAuraOwnership(unit, filter, sourceUnit, isFromPlayerOrPet,
         sourceKnown = true
         isMine = true
     elseif hasUnitSrc then
-        sourceKnown = true
-        isMine = (sourceUnit == "player" or sourceUnit == "pet")
-        isForeignPlayer = not isMine
+        if sourceUnit == "none" or sourceUnit == "target" then
+            sourceKnown = false
+            isMine = false
+            isForeignPlayer = false
+        else
+            sourceKnown = true
+            isMine = (sourceUnit == "player" or sourceUnit == "pet")
+            isForeignPlayer = not isMine
+        end
     else
         if isFromPlayerOrPet ~= nil and not IsSecret(isFromPlayerOrPet) and type(isFromPlayerOrPet) == "boolean" and isFromPlayerOrPet == true then
             sourceKnown = true
@@ -788,11 +794,15 @@ local function SnapshotTargetDebuffsByFilter(filter)
                 local sName = (type(aura.name) == "string" and not IsSecret(aura.name)) and aura.name or nil
                 local sId = (aura.spellId ~= nil and not IsSecret(aura.spellId)) and aura.spellId or nil
                 local dispel = (type(aura.dispelName) == "string" and not IsSecret(aura.dispelName)) and aura.dispelName or nil
+                local sDur = (aura.duration ~= nil and not IsSecret(aura.duration) and type(aura.duration) == "number") and aura.duration or nil
+                local sExp = (aura.expirationTime ~= nil and not IsSecret(aura.expirationTime) and type(aura.expirationTime) == "number") and aura.expirationTime or nil
                 local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", filter, aura.sourceUnit, aura.isFromPlayerOrPlayerPet, uid)
                 metaById[uid] = {
                     name = sName,
                     spellId = sId,
                     dispelName = dispel,
+                    dur = sDur,
+                    exp = sExp,
                     isMine = isMine,
                     isForeignPlayer = isForeignPlayer,
                 }
@@ -1019,11 +1029,15 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                                 local sName = (type(a.name) == "string" and not IsSecret(a.name)) and a.name or nil
                                 local sId = (a.spellId ~= nil and not IsSecret(a.spellId)) and a.spellId or nil
                                 local dispel = (type(a.dispelName) == "string" and not IsSecret(a.dispelName)) and a.dispelName or nil
+                                local sDur = (a.duration ~= nil and not IsSecret(a.duration) and type(a.duration) == "number") and a.duration or nil
+                                local sExp = (a.expirationTime ~= nil and not IsSecret(a.expirationTime) and type(a.expirationTime) == "number") and a.expirationTime or nil
                                 local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", "HARMFUL", a.sourceUnit, a.isFromPlayerOrPlayerPet, uid)
                                 addedMeta[uid] = {
                                     name = sName,
                                     spellId = sId,
                                     dispelName = dispel,
+                                    dur = sDur,
+                                    exp = sExp,
                                     isMine = isMine,
                                     isForeignPlayer = isForeignPlayer,
                                 }
@@ -1217,6 +1231,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
         local isGrouped = ((IsInGroup and IsInGroup()) or (IsInRaid and IsInRaid())) and true or false
         local matchedTrapId = nil
         local matchedBlindTrap = false
+        local matchedMeta = nil
 
         local function MetaAllowsTrap(meta, requireMagic)
             if not meta then return true end
@@ -1241,8 +1256,35 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             return nil
         end
 
+        -- Priorität 0: Direkt lesbare Eiskältefalle am Ziel (z. B. grauer/niedrigstufiger Gegner vor Kampfbeginn)
+        for uid, m in pairs(curAllMeta) do
+            if not claimedIDs[uid] and m and not m.isForeignPlayer and m.name ~= nil and IsFreezingTrapSpell(m.name, m.spellId) then
+                matchedTrapId = uid
+                matchedMeta = m
+                break
+            end
+        end
+        if matchedTrapId == nil then
+            for uid, m in pairs(curOwnMeta) do
+                if not claimedIDs[uid] and m and not m.isForeignPlayer and m.name ~= nil and IsFreezingTrapSpell(m.name, m.spellId) then
+                    matchedTrapId = uid
+                    matchedMeta = m
+                    break
+                end
+            end
+        end
+        if matchedTrapId == nil then
+            for uid, m in pairs(addedMeta) do
+                if not claimedIDs[uid] and m and not m.isForeignPlayer and m.name ~= nil and IsFreezingTrapSpell(m.name, m.spellId) then
+                    matchedTrapId = uid
+                    matchedMeta = m
+                    break
+                end
+            end
+        end
+
         -- Priorität 1: Eigene Crowd-Control-Aura (Polling + addedCCIDs)
-        if sawOwnCCSecret or (InCombatLockdown and InCombatLockdown()) or not isTargetChange then
+        if matchedTrapId == nil and (sawOwnCCSecret or (InCombatLockdown and InCombatLockdown()) or not isTargetChange) then
             matchedTrapId = FindFreshTrapID(curOwnCCIDs, curOwnCCMeta, prevBase and prevBase.ccIDs, false)
         end
         if matchedTrapId == nil then
@@ -1250,6 +1292,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                 local m = addedMeta[uid]
                 if not claimedIDs[uid] and m and m.isMine and MetaAllowsTrap(m, false) then
                     matchedTrapId = uid
+                    matchedMeta = m
                     break
                 end
             end
@@ -1275,6 +1318,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
                     local m = addedMeta[uid]
                     if not claimedIDs[uid] and m and m.isMine and MetaAllowsTrap(m, false) then
                         matchedTrapId = uid
+                        matchedMeta = m
                         break
                     end
                 end
@@ -1291,9 +1335,11 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
             end
         end
 
-        -- Priorität 5: Alle Polling-APIs im Kampf blockiert -> Solo-Bestätigung über addedAuras/Secret-Delta
+        -- Priorität 5: Alle Polling-APIs im Kampf blockiert -> Solo-Bestätigung über addedAuras/Secret-Delta oder Full-Sync
         if matchedTrapId == nil and allAllApisFailed and not isTargetChange and not isGrouped and #pendingEntries == 0 and (now - lastUntrackedEnemyCastTime) > 1.5 then
-            if addedHarmfulCount > 0 or addedSecretCount > 0 then
+            local hasDeltaAdd = (addedHarmfulCount > 0 or addedSecretCount > 0)
+            local hasFullSync = ((updateInfo == nil or isFullUpdate) and next(removedIDs) == nil)
+            if hasDeltaAdd or hasFullSync then
                 matchedBlindTrap = true
             end
         end
@@ -1301,13 +1347,15 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
         if matchedTrapId ~= nil or matchedBlindTrap then
             combatTargetCasts[targetKey] = combatTargetCasts[targetKey] or {}
             map = combatTargetCasts[targetKey]
+            local trapDur = (matchedMeta and matchedMeta.dur and matchedMeta.dur > 0) and matchedMeta.dur or (armedFreezingTrap.duration or 20)
+            local trapExp = (matchedMeta and matchedMeta.exp and matchedMeta.exp > now) and matchedMeta.exp or (now + trapDur)
             map["eiskältefalle"] = {
                 name = armedFreezingTrap.name or "Eiskältefalle",
-                spellId = armedFreezingTrap.spellId,
+                spellId = (matchedMeta and matchedMeta.spellId) or armedFreezingTrap.spellId,
                 icon = armedFreezingTrap.icon or NS.ResolveSpellIcon("Eiskältefalle"),
-                duration = armedFreezingTrap.duration or 20,
+                duration = trapDur,
                 castTime = now,
-                expirationTime = now + (armedFreezingTrap.duration or 20),
+                expirationTime = trapExp,
                 confirmed = true,
                 auraInstanceID = matchedTrapId,
                 allowUnknownSource = true,
@@ -2315,6 +2363,14 @@ function NS.GetActiveDisplayEntries()
                 if string.lower(a.name or "") == k then
                     foundReal = true
                     break
+                end
+            end
+            if not foundReal and cast.allowUnknownSource then
+                for _, a in ipairs(unknownSourceEnemyAuras) do
+                    if string.lower(a.name or "") == k then
+                        foundReal = true
+                        break
+                    end
                 end
             end
             if not foundReal and (now - (cast.castTime or 0)) > 1.5 then
