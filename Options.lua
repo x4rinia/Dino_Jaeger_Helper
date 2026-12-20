@@ -177,6 +177,7 @@ function NS.CreateMinimapButton()
             local mx, my = Minimap:GetCenter()
             local cx, cy = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
+            if not mx or not my or not cx or not cy or not scale or scale == 0 then return end
             cx, cy = cx / scale, cy / scale
             local deg = math.deg(math.atan2(cy - my, cx - mx))
             NS.db.minimap.angle = deg

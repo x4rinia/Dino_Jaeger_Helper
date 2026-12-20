@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.7.6"
+NS.VERSION = "1.7.7"
 
 NS.DB_VERSION = 4
 NS.MAX_TRACKED_ITEMS = 10
@@ -10,8 +10,8 @@ NS.inCombat = false
 
 function NS.IsPlayerInCombat()
     return (NS.inCombat and true or false)
-        or (InCombatLockdown and InCombatLockdown() and true or false)
-        or (UnitAffectingCombat and UnitAffectingCombat("player") and true or false)
+        or (NS.SafeBool and NS.SafeBool(InCombatLockdown))
+        or (NS.SafeBool and NS.SafeBool(UnitAffectingCombat, "player"))
 end
 
 -- Quellen-Kategorien für zusätzliche Buffs/Debuffs
@@ -131,6 +131,43 @@ local function IsSecret(...)
     return false
 end
 NS.IsSecret = IsSecret
+NS.lastError = nil
+
+local errorCooldowns = {}
+function NS.ReportError(context, err)
+    local msg = tostring(context or "Addon") .. ": " .. tostring(err)
+    NS.lastError = msg
+    local now = GetTime and GetTime() or 0
+    local last = errorCooldowns[msg]
+    if not last or (now - last) >= 30 then
+        errorCooldowns[msg] = now
+        if NS.Print then
+            pcall(NS.Print, "|cffff5555Fehler (" .. tostring(context) .. "):|r " .. tostring(err))
+        end
+    end
+end
+
+local function SafeBool(fn, ...)
+    if not fn then return false end
+    local ok, v = pcall(fn, ...)
+    if ok and not IsSecret(v) and v == true then
+        return true
+    end
+    return false
+end
+NS.SafeBool = SafeBool
+
+local function SafeField(tbl, key)
+    if tbl == nil or IsSecret(tbl) or type(tbl) ~= "table" then
+        return nil, true
+    end
+    local ok, v = pcall(function() return tbl[key] end)
+    if not ok or IsSecret(v) then
+        return nil, true
+    end
+    return v, false
+end
+NS.SafeField = SafeField
 
 local function DeepCopy(src)
     if type(src) ~= "table" then return src end
@@ -535,8 +572,8 @@ local function AllowsUnknownSourceConfig(cfg)
 end
 
 local function GetCurrentTargetKey()
-    if not UnitExists("target") then return nil end
-    if (UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")) then return nil end
+    if not SafeBool(UnitExists, "target") then return nil end
+    if SafeBool(UnitInParty, "target") or SafeBool(UnitInRaid, "target") then return nil end
     local okG, guid = pcall(UnitGUID, "target")
     if okG and type(guid) == "string" and guid ~= "" and not IsSecret(guid) then
         lastReadableTargetKey = guid
@@ -788,15 +825,21 @@ local function SnapshotTargetDebuffsByFilter(filter)
             sawSecret = true
             hasAllIds = false
         else
-            local uid = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
+            local uid = SafeField(aura, "auraInstanceID")
             if uid ~= nil then
                 ids[uid] = true
-                local sName = (type(aura.name) == "string" and not IsSecret(aura.name)) and aura.name or nil
-                local sId = (aura.spellId ~= nil and not IsSecret(aura.spellId)) and aura.spellId or nil
-                local dispel = (type(aura.dispelName) == "string" and not IsSecret(aura.dispelName)) and aura.dispelName or nil
-                local sDur = (aura.duration ~= nil and not IsSecret(aura.duration) and type(aura.duration) == "number") and aura.duration or nil
-                local sExp = (aura.expirationTime ~= nil and not IsSecret(aura.expirationTime) and type(aura.expirationTime) == "number") and aura.expirationTime or nil
-                local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", filter, aura.sourceUnit, aura.isFromPlayerOrPlayerPet, uid)
+                local rawName, nameSec = SafeField(aura, "name")
+                local sName = (type(rawName) == "string") and rawName or nil
+                local sId = SafeField(aura, "spellId")
+                local rawDispel = SafeField(aura, "dispelName")
+                local dispel = (type(rawDispel) == "string") and rawDispel or nil
+                local rawDur = SafeField(aura, "duration")
+                local sDur = (type(rawDur) == "number") and rawDur or nil
+                local rawExp = SafeField(aura, "expirationTime")
+                local sExp = (type(rawExp) == "number") and rawExp or nil
+                local srcUnit = SafeField(aura, "sourceUnit")
+                local fromPP = SafeField(aura, "isFromPlayerOrPlayerPet")
+                local isMine, _, isForeignPlayer = ResolveAuraOwnership("target", filter, srcUnit, fromPP, uid)
                 metaById[uid] = {
                     name = sName,
                     spellId = sId,
@@ -806,11 +849,15 @@ local function SnapshotTargetDebuffsByFilter(filter)
                     isMine = isMine,
                     isForeignPlayer = isForeignPlayer,
                 }
+                if nameSec or sName == nil then
+                    sawSecret = true
+                end
             else
                 hasAllIds = false
-            end
-            if aura.name == nil or IsSecret(aura.name) then
-                sawSecret = true
+                local rawName, nameSec = SafeField(aura, "name")
+                if nameSec or rawName == nil then
+                    sawSecret = true
+                end
             end
         end
     end
@@ -868,9 +915,9 @@ end
 
 local function RecordCombatTargetCast(spellName, spellId, icon)
     if type(spellName) ~= "string" or spellName == "" then return end
-    if not UnitExists("target") then return end
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then return end
-    if UnitIsFriend and UnitIsFriend("player", "target") then return end
+    if not SafeBool(UnitExists, "target") then return end
+    if SafeBool(UnitIsDeadOrGhost, "target") then return end
+    if SafeBool(UnitIsFriend, "player", "target") then return end
     local targetKey = GetCurrentTargetKey()
     if not targetKey then return end
     local dur = ResolveSpellDuration(spellName)
@@ -958,9 +1005,9 @@ local function RecordCombatTargetCast(spellName, spellId, icon)
 end
 
 local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
-    if not UnitExists("target") then return end
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then return end
-    if (UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target")) then return end
+    if not SafeBool(UnitExists, "target") then return end
+    if SafeBool(UnitIsDeadOrGhost, "target") then return end
+    if SafeBool(UnitInParty, "target") or SafeBool(UnitInRaid, "target") then return end
     local targetKey = GetCurrentTargetKey()
     if not targetKey then return end
     local now = GetTime()
@@ -1228,7 +1275,7 @@ local function ConfirmOrPruneTargetCasts(updateInfo, isTargetChange)
     -- Pass 4: Scharf geschaltete Eiskältefalle bestätigen, sobald das Ziel tatsächlich einfriert
     if hasArmedTrap and not (map and map["eiskältefalle"] and map["eiskältefalle"].confirmed) then
         local prevBase = targetHarmfulBaseline[targetKey]
-        local isGrouped = ((IsInGroup and IsInGroup()) or (IsInRaid and IsInRaid())) and true or false
+        local isGrouped = SafeBool(IsInGroup) or SafeBool(IsInRaid)
         local matchedTrapId = nil
         local matchedBlindTrap = false
         local matchedMeta = nil
@@ -1656,17 +1703,14 @@ function NS.ScanUnitAuras(unit, filter)
         if IsSecret(aura) or type(aura) ~= "table" then
             sawSecret = true
         else
-            PushAura(
-                aura.name,
-                aura.icon,
-                aura.duration,
-                aura.expirationTime,
-                aura.sourceUnit,
-                aura.spellId,
-                aura.auraInstanceID,
-                aura.isFromPlayerOrPlayerPet,
-                i
-            )
+            local okP, aName, aIcon, aDur, aExp, aSrc, aId, aInst, aFromPP = pcall(function()
+                return aura.name, aura.icon, aura.duration, aura.expirationTime, aura.sourceUnit, aura.spellId, aura.auraInstanceID, aura.isFromPlayerOrPlayerPet
+            end)
+            if okP then
+                PushAura(aName, aIcon, aDur, aExp, aSrc, aId, aInst, aFromPP, i)
+            else
+                sawSecret = true
+            end
         end
     end
 
@@ -1844,30 +1888,31 @@ local function SyncAspectState(forceAllowEmpty)
             sawSecret = true
             sawSecretInstanceID = true
         else
-            local instId = (aura.auraInstanceID ~= nil and not IsSecret(aura.auraInstanceID)) and aura.auraInstanceID or nil
+            local instId = SafeField(aura, "auraInstanceID")
             if instId ~= nil then
                 currentPlayerAuraIDs[instId] = aura
             else
                 sawSecretInstanceID = true
             end
-            local aName = aura.name
-            local aId = aura.spellId
+            local aName, aNameSec = SafeField(aura, "name")
+            local aId, aIdSec = SafeField(aura, "spellId")
             if IsAspectNameOrId(aName, aId) then
                 foundReadableAspect = true
-                if type(aName) == "string" and not IsSecret(aName) then
+                if type(aName) == "string" then
                     foundName = aName
                 end
                 if instId ~= nil then
                     foundInstanceID = instId
                 end
-            elseif IsSecret(aName) and (aId == nil or IsSecret(aId)) then
+            elseif aNameSec and (aId == nil or aIdSec) then
                 sawSecret = true
             end
         end
     end
 
     -- Direkte Abfrage per Namen / SpellID, falls im Index nicht lesbar
-    if not foundReadableAspect and type(C_UnitAuras) == "table" then
+    -- Im Kampf überspringen, wenn alle Polling-APIs bereits blockiert sind (spart 35+ sinnlose Calls pro Event)
+    if not foundReadableAspect and not (pAllFailed and SafeBool(InCombatLockdown)) and type(C_UnitAuras) == "table" then
         if C_UnitAuras.GetAuraDataBySpellName then
             for _, name in ipairs(ASPECT_NAMES) do
                 local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL")
@@ -2006,9 +2051,9 @@ function NS.IsAspectMissing()
     -- Aspekt-Status auch bei Reittier/Tod/Flug aktuell halten, damit nach dem Abmounten kein falscher Zustand bleibt
     local hasAspect = SyncAspectState(false)
 
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false end
-    if IsMounted and IsMounted() then return false end
-    if UnitOnTaxi and UnitOnTaxi("player") then return false end
+    if SafeBool(UnitIsDeadOrGhost, "player") then return false end
+    if SafeBool(IsMounted) then return false end
+    if SafeBool(UnitOnTaxi, "player") then return false end
 
     return not hasAspect
 end
@@ -2194,9 +2239,9 @@ function NS.GetActiveDisplayEntries()
     local currentTargetKey = nil
     local targetIsLiveEnemy = false
 
-    if needTarget and UnitExists("target")
-        and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost("target"))
-        and not ((UnitInParty and UnitInParty("target")) or (UnitInRaid and UnitInRaid("target"))) then
+    if needTarget and SafeBool(UnitExists, "target")
+        and not SafeBool(UnitIsDeadOrGhost, "target")
+        and not (SafeBool(UnitInParty, "target") or SafeBool(UnitInRaid, "target")) then
 
         targetIsLiveEnemy = true
         currentTargetKey = GetCurrentTargetKey()
@@ -2238,7 +2283,7 @@ function NS.GetActiveDisplayEntries()
             end
         end
 
-        if not (UnitIsFriend and UnitIsFriend("player", "target")) then
+        if not SafeBool(UnitIsFriend, "player", "target") then
             local helpList, sHelp = NS.ScanUnitAuras("target", "HELPFUL")
             if sHelp then sawTargetSecret = true end
             for _, a in ipairs(helpList) do
@@ -2645,7 +2690,7 @@ SlashCmdList["DINOJAEGERHELPER"] = function(msg)
         for _, rc in ipairs(recentPlayerCasts) do
             recentSummary[#recentSummary + 1] = string.format("%s#%s", tostring(rc.name), tostring(rc.id))
         end
-        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Falle=%s | TargetKey=%s | TargetCasts=%s | LetzteCasts=%s | Liste: %s", NS.VERSION, tostring(inC), aspectDiag, trapDiag, tostring(tKeyDiag or "nil"), (#castSummary > 0 and table.concat(castSummary, ",") or "leer"), (#recentSummary > 0 and table.concat(recentSummary, ",") or "leer"), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
+        NS.Print(string.format("Debug v%s | Kampf=%s | Aspekt=%s | Falle=%s | TargetKey=%s | TargetCasts=%s | LetzteCasts=%s | LastErr=%s | Liste: %s", NS.VERSION, tostring(inC), aspectDiag, trapDiag, tostring(tKeyDiag or "nil"), (#castSummary > 0 and table.concat(castSummary, ",") or "leer"), (#recentSummary > 0 and table.concat(recentSummary, ",") or "leer"), tostring(NS.lastError or "keiner"), (#listParts > 0 and table.concat(listParts, ", ") or "leer")))
 
         local maxSlots = MAX_TOTEMS or 4
         for slot = 1, maxSlots do
@@ -2790,12 +2835,12 @@ local function TryInitialize()
     return true
 end
 
-eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5, arg6)
+local function HandleEvent(_, event, arg1, arg2, arg3, arg4, arg5, arg6)
     if event == "ADDON_LOADED" then
-        if arg1 ~= ADDON_NAME then return end
+        if IsSecret(arg1) or arg1 ~= ADDON_NAME then return end
         TryInitialize()
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-        if arg1 == "player" and NS.db then
+        if not IsSecret(arg1) and arg1 == "player" and NS.db then
             -- Secret-Check IMMER vor jedem Wahrheitstest (sonst Lua-Fehler im Kampf)
             local spellId
             if IsSecret(arg3) then
@@ -2933,7 +2978,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         end
     elseif event == "PLAYER_TOTEM_UPDATE" then
         if NS.db then
-            local slot = tonumber(arg1)
+            local slot = (not IsSecret(arg1)) and tonumber(arg1) or nil
             local now = GetTime()
             -- Fallback nur, wenn gerade ein Spieler-Zauber mit geheimer SpellID stattfand
             if slot and InCombatLockdown()
@@ -2949,7 +2994,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             if NS.UpdateTracker then NS.UpdateTracker() end
         end
     elseif event == "UNIT_AURA" then
-        if not NS.db then return end
+        if not NS.db or IsSecret(arg1) then return end
         if arg1 == "player" then
             SyncAspectState(false)
             if NS.db.warnMissingAspect and NS.UpdateAspectWarning then
@@ -2957,6 +3002,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             end
         elseif arg1 == "target" then
             ConfirmOrPruneTargetCasts(arg2)
+        elseif arg1 ~= "pet" then
+            return
         end
         if NS.HasEnabledCustomBuffs() then
             if arg1 == "player" or arg1 == "pet" or arg1 == "target" then
@@ -2982,7 +3029,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
             NS.UpdateTracker()
         end
     elseif event == "UNIT_HEALTH" then
-        if arg1 == "target" and NS.db and UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then
+        if not IsSecret(arg1) and arg1 == "target" and NS.db and SafeBool(UnitIsDeadOrGhost, "target") then
             local deadKey = GetCurrentTargetKey()
             if deadKey then
                 combatTargetCasts[deadKey] = nil
@@ -3012,13 +3059,13 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
                 aspectLoginGraceUntil = GetTime() + 1.5
                 C_Timer.After(0.5, function()
                     if not NS.db then return end
-                    SyncAspectState(false)
-                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                    pcall(SyncAspectState, false)
+                    if NS.UpdateAspectWarning then pcall(NS.UpdateAspectWarning) end
                 end)
                 C_Timer.After(2.0, function()
                     if not NS.db then return end
-                    SyncAspectState(true)
-                    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
+                    pcall(SyncAspectState, true)
+                    if NS.UpdateAspectWarning then pcall(NS.UpdateAspectWarning) end
                 end)
             else
                 aspectLoginGraceUntil = 0
@@ -3061,5 +3108,12 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, arg5,
         if NS.db and NS.OnMirrorTimerPause then
             NS.OnMirrorTimerPause(arg1)
         end
+    end
+end
+
+eventFrame:SetScript("OnEvent", function(self, event, ...)
+    local ok, err = pcall(HandleEvent, self, event, ...)
+    if not ok then
+        NS.ReportError("Event:" .. tostring(event), err)
     end
 end)

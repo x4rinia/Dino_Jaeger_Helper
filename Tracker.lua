@@ -13,6 +13,35 @@ local activeLines = {}
 local updateElapsed = 0
 local inUpdateTracker = false
 local lastLockedBackdrop = nil
+local reportedErrors = {}
+
+local function IsSafeFrame(f)
+    if not f or (NS.IsSecret and NS.IsSecret(f)) or type(f) ~= "table" then
+        return false
+    end
+    if f.IsForbidden then
+        local ok, forb = pcall(f.IsForbidden, f)
+        if (not ok) or forb == true then
+            return false
+        end
+    end
+    return true
+end
+
+local function ReportSafeError(context, err)
+    local msg = tostring(context or "Tracker") .. ": " .. tostring(err)
+    NS.lastError = msg
+    if NS.ReportError then
+        NS.ReportError(context, err)
+        return
+    end
+    if not reportedErrors[msg] then
+        reportedErrors[msg] = true
+        if NS.Print then
+            pcall(NS.Print, "|cffff5555Fehler (" .. tostring(context) .. "):|r " .. tostring(err))
+        end
+    end
+end
 
 local PREVIEW_ENTRIES = {
     { name = "Falke",         query = "Falke beschwören", icon = 132158, isPreview = true, previewRemaining = 12, isEnemy = false },
@@ -118,7 +147,12 @@ local function OnUpdate(_, elapsed)
     updateElapsed = updateElapsed + elapsed
     if updateElapsed < 0.1 then return end
     updateElapsed = 0
-    local res = UpdateLineTexts(true)
+    local ok, res = pcall(UpdateLineTexts, true)
+    if not ok then
+        if trackerFrame then trackerFrame:SetScript("OnUpdate", nil) end
+        ReportSafeError("OnUpdate", res)
+        return
+    end
     if res == false then
         trackerFrame:SetScript("OnUpdate", nil)
     end
@@ -148,8 +182,8 @@ function NS.UpdateAspectWarning()
 end
 
 local function DoUpdateTracker()
-    if NS.UpdateAspectWarning then NS.UpdateAspectWarning() end
-    if NS.UpdateCombatAlert then NS.UpdateCombatAlert() end
+    if NS.UpdateAspectWarning then pcall(NS.UpdateAspectWarning) end
+    if NS.UpdateCombatAlert then pcall(NS.UpdateCombatAlert) end
     if not trackerFrame or not NS.db then return end
     local db = NS.db
 
@@ -306,7 +340,8 @@ function NS.UpdateTracker()
     local ok, err = pcall(DoUpdateTracker)
     inUpdateTracker = false
     if not ok then
-        error(err)
+        if trackerFrame then trackerFrame:SetScript("OnUpdate", nil) end
+        ReportSafeError("UpdateTracker", err)
     end
 end
 
@@ -377,27 +412,49 @@ local breathFrame
 local breathText
 local breathElapsed = 0
 local breathState = nil
+local lastBreathAnchor = nil
 
 local function FindBlizzardBreathBar()
-    if type(MirrorTimerContainer) == "table" then
+    if type(MirrorTimerContainer) == "table" and IsSafeFrame(MirrorTimerContainer) then
         if MirrorTimerContainer.GetActiveTimer then
             local ok, f = pcall(MirrorTimerContainer.GetActiveTimer, MirrorTimerContainer, "BREATH")
-            if ok and f then
-                return f.StatusBar or f, f
+            if ok and IsSafeFrame(f) then
+                local okSB, sb = pcall(function() return f.StatusBar end)
+                if okSB and IsSafeFrame(sb) then
+                    return sb, f
+                end
+                return f, f
             end
         end
-        if type(MirrorTimerContainer.mirrorTimers) == "table" then
+        local okMT, timers = pcall(function() return MirrorTimerContainer.mirrorTimers end)
+        if okMT and type(timers) == "table" and not (NS.IsSecret and NS.IsSecret(timers)) then
             local fallback
-            for _, f in ipairs(MirrorTimerContainer.mirrorTimers) do
-                if type(f) == "table" and f.timer == "BREATH" then
-                    if f.IsShown and f:IsShown() then
-                        return f.StatusBar or f, f
+            local fallbackBar
+            for _, f in ipairs(timers) do
+                if IsSafeFrame(f) then
+                    local okT, tName = pcall(function() return f.timer end)
+                    if okT and not (NS.IsSecret and NS.IsSecret(tName)) and tName == "BREATH" then
+                        local okSB, sb = pcall(function() return f.StatusBar end)
+                        local barObj = (okSB and IsSafeFrame(sb)) and sb or f
+                        local shown = false
+                        if f.IsShown then
+                            local okS, s = pcall(f.IsShown, f)
+                            if okS and not (NS.IsSecret and NS.IsSecret(s)) and s == true then
+                                shown = true
+                            end
+                        end
+                        if shown then
+                            return barObj, f
+                        end
+                        if not fallback then
+                            fallback = f
+                            fallbackBar = barObj
+                        end
                     end
-                    fallback = fallback or f
                 end
             end
             if fallback then
-                return fallback.StatusBar or fallback, fallback
+                return fallbackBar, fallback
             end
         end
     end
@@ -405,8 +462,19 @@ local function FindBlizzardBreathBar()
     local numTimers = MIRRORTIMER_NUMTIMERS or 3
     for i = 1, numTimers do
         local f = _G["MirrorTimer" .. i]
-        if f and f.timer == "BREATH" then
-            return f.StatusBar or _G["MirrorTimer" .. i .. "StatusBar"] or f, f
+        if IsSafeFrame(f) then
+            local okT, tName = pcall(function() return f.timer end)
+            if okT and not (NS.IsSecret and NS.IsSecret(tName)) and tName == "BREATH" then
+                local okSB, sb = pcall(function() return f.StatusBar end)
+                if okSB and IsSafeFrame(sb) then
+                    return sb, f
+                end
+                local sb2 = _G["MirrorTimer" .. i .. "StatusBar"]
+                if IsSafeFrame(sb2) then
+                    return sb2, f
+                end
+                return f, f
+            end
         end
     end
     return nil, nil
@@ -415,12 +483,19 @@ end
 local function AnchorBreathFrame()
     if not breathFrame then return end
     local bar = FindBlizzardBreathBar()
+    local targetAnchor = (bar and IsSafeFrame(bar)) and bar or UIParent
+    if lastBreathAnchor == targetAnchor then return end
+    local ok
     breathFrame:ClearAllPoints()
-    if bar then
-        breathFrame:SetPoint("LEFT", bar, "RIGHT", 8, 0)
-    else
-        breathFrame:SetPoint("TOP", UIParent, "TOP", 0, -110)
+    if targetAnchor ~= UIParent then
+        ok = pcall(breathFrame.SetPoint, breathFrame, "LEFT", targetAnchor, "RIGHT", 8, 0)
     end
+    if not ok then
+        targetAnchor = UIParent
+        breathFrame:ClearAllPoints()
+        pcall(breathFrame.SetPoint, breathFrame, "TOP", UIParent, "TOP", 0, -110)
+    end
+    lastBreathAnchor = targetAnchor
 end
 
 local function ReadBreathRemainingSeconds()
@@ -479,11 +554,7 @@ local function RenderBreathText()
     end
 end
 
-local function BreathOnUpdate(_, elapsed)
-    breathElapsed = breathElapsed + elapsed
-    if breathElapsed < 0.1 then return end
-    breathElapsed = 0
-
+local function DoBreathTick()
     if not NS.db or NS.db.showBreathTimer == false or not breathState or not breathState.active then
         breathFrame:Hide()
         breathFrame:SetScript("OnUpdate", nil)
@@ -511,6 +582,17 @@ local function BreathOnUpdate(_, elapsed)
     end
 
     RenderBreathText()
+end
+
+local function BreathOnUpdate(_, elapsed)
+    breathElapsed = breathElapsed + elapsed
+    if breathElapsed < 0.1 then return end
+    breathElapsed = 0
+    local ok, err = pcall(DoBreathTick)
+    if not ok then
+        if breathFrame then breathFrame:SetScript("OnUpdate", nil) end
+        ReportSafeError("BreathOnUpdate", err)
+    end
 end
 
 function NS.CreateBreathTimer()
@@ -627,35 +709,55 @@ end
 local combatAlertFrame
 local combatAlertText
 local combatPulseTime = 0
+local lastCombatAlertAnchor = nil
 
 local function AnchorCombatAlertFrame()
     if not combatAlertFrame then return end
+    local anchor, point, relPoint, offX, offY = UIParent, "TOP", "TOP", 0, -64
+    if IsSafeFrame(PlayerName) then
+        anchor, point, relPoint, offX, offY = PlayerName, "BOTTOM", "TOP", 0, 6
+    elseif IsSafeFrame(PlayerFrame) then
+        local okN, pfName = pcall(function() return PlayerFrame.name end)
+        if okN and IsSafeFrame(pfName) then
+            anchor, point, relPoint, offX, offY = pfName, "BOTTOM", "TOP", 0, 6
+        else
+            local okB, bar = pcall(function()
+                return (PlayerFrame.PlayerFrameContent
+                    and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain
+                    and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.HealthBarsContainer)
+                    or PlayerFrameHealthBar
+            end)
+            if okB and IsSafeFrame(bar) then
+                anchor, point, relPoint, offX, offY = bar, "BOTTOM", "TOP", 0, 20
+            else
+                anchor, point, relPoint, offX, offY = PlayerFrame, "BOTTOM", "TOP", 26, -12
+            end
+        end
+    elseif IsSafeFrame(PlayerFrameHealthBar) then
+        anchor, point, relPoint, offX, offY = PlayerFrameHealthBar, "BOTTOM", "TOP", 0, 20
+    end
+
+    if lastCombatAlertAnchor == anchor then return end
     combatAlertFrame:ClearAllPoints()
-    local nameRegion = PlayerName or (PlayerFrame and PlayerFrame.name)
-    if nameRegion then
-        combatAlertFrame:SetPoint("BOTTOM", nameRegion, "TOP", 0, 6)
-        return
+    local ok = pcall(combatAlertFrame.SetPoint, combatAlertFrame, point, anchor, relPoint, offX, offY)
+    if not ok then
+        anchor = UIParent
+        combatAlertFrame:ClearAllPoints()
+        pcall(combatAlertFrame.SetPoint, combatAlertFrame, "TOP", UIParent, "TOP", 0, -64)
     end
-    local bar = (PlayerFrame
-        and PlayerFrame.PlayerFrameContent
-        and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain
-        and PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.HealthBarsContainer)
-        or PlayerFrameHealthBar
-    if bar then
-        combatAlertFrame:SetPoint("BOTTOM", bar, "TOP", 0, 20)
-        return
-    end
-    if PlayerFrame then
-        combatAlertFrame:SetPoint("BOTTOM", PlayerFrame, "TOP", 26, -12)
-        return
-    end
-    combatAlertFrame:SetPoint("TOP", UIParent, "TOP", 0, -64)
+    lastCombatAlertAnchor = anchor
 end
 
 local function CombatAlertOnUpdate(self, elapsed)
-    combatPulseTime = combatPulseTime + elapsed
-    local wave = 0.5 + 0.5 * math.sin(combatPulseTime * 5.0)
-    self:SetAlpha(0.55 + 0.45 * wave)
+    local ok, err = pcall(function()
+        combatPulseTime = combatPulseTime + elapsed
+        local wave = 0.5 + 0.5 * math.sin(combatPulseTime * 5.0)
+        self:SetAlpha(0.55 + 0.45 * wave)
+    end)
+    if not ok then
+        self:SetScript("OnUpdate", nil)
+        ReportSafeError("CombatAlertOnUpdate", err)
+    end
 end
 
 function NS.CreateCombatAlert()
@@ -686,12 +788,19 @@ function NS.UpdateCombatAlert()
     local enabled = NS.db.showCombatAlert and true or false
     local inFight = NS.testMode or (NS.IsPlayerInCombat and NS.IsPlayerInCombat())
     if enabled and inFight then
-        AnchorCombatAlertFrame()
-        local flags = (NS.db.showOutlines ~= false) and "THICKOUTLINE" or ""
-        if not pcall(combatAlertText.SetFont, combatAlertText, BOLD_FONT, 22, flags) then
-            combatAlertText:SetFont(SIMPLE_FONT, 22, flags)
+        local wasShown = combatAlertFrame:IsShown()
+        if not wasShown or not lastCombatAlertAnchor then
+            AnchorCombatAlertFrame()
         end
-        if not combatAlertFrame:IsShown() then
+        local flags = (NS.db.showOutlines ~= false) and "THICKOUTLINE" or ""
+        local fontKey = "22:" .. flags
+        if combatAlertFrame._lastFontKey ~= fontKey then
+            combatAlertFrame._lastFontKey = fontKey
+            if not pcall(combatAlertText.SetFont, combatAlertText, BOLD_FONT, 22, flags) then
+                combatAlertText:SetFont(SIMPLE_FONT, 22, flags)
+            end
+        end
+        if not wasShown then
             combatPulseTime = 0
             combatAlertFrame:SetAlpha(1.0)
         end
